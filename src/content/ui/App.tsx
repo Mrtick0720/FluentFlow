@@ -1,5 +1,23 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
+import type {
+  CSSProperties,
+  PointerEvent as ReactPointerEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
+import { createPortal } from 'react-dom';
+import {
+  PanelRightOpen,
+  SkipBack,
+  Repeat,
+  SkipForward,
+  Repeat2,
+  GraduationCap,
+  Bookmark,
+  Sparkles,
+  X,
+  ChevronDown,
+  Check,
+} from 'lucide-react';
 import { COMMON_LANGUAGES } from '@/shared/constants';
 import { uiStore, type AnchorRect, type UIState } from './store';
 import { ANCHOR_GAP, computePopupPlacement } from './popupLayout';
@@ -797,12 +815,215 @@ function FloatingWidget({ ui, actions }: { ui: UIState; actions: UIActions }) {
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
+/** Toolbar icon size (px). Matches the previous glyph line-box so button height,
+ * spacing and padding are unchanged by the icon-first redesign. */
+const TOOLBAR_ICON_SIZE = 15;
+
 /** Leaving the subtitle: brief grace period to reach the toolbar before it hides. */
 const TOOLBAR_HIDE_AFTER_SUBTITLE_MS = 500;
 /** Leaving the toolbar itself: same brief grace period. */
 const TOOLBAR_HIDE_AFTER_TOOLBAR_MS = 500;
 /** Touch tap reveals the toolbar, then it auto-hides (no hover on touch). */
 const TOOLBAR_HIDE_AFTER_TOUCH_MS = 4000;
+
+interface DropdownOption {
+  /** Stable React key + option identity. */
+  key: string;
+  /** Text shown in the menu row. */
+  label: string;
+  /** Whether this is the currently-active option (highlighted + checked). */
+  selected: boolean;
+}
+
+/**
+ * Toolbar dropdown used by both the Subtitle-Track and Playback-Speed controls.
+ * Replaces native `<select>`s, whose popups don't render reliably inside the
+ * closed shadow-root overlay. The menu is portaled to `.lf-layer` (the
+ * un-transformed, non-clipping fixed layer that also holds the design tokens)
+ * so the toolbar's `overflow-x: auto` clipping and the panel's `transform`
+ * containing block don't hide it. Selection flows back through `onSelect(index)`
+ * to the caller's existing action path; no playback/track/sync logic lives here.
+ */
+function ToolbarDropdown({
+  triggerLabel,
+  label,
+  menuLabel,
+  options,
+  onSelect,
+  onOpenChange,
+}: {
+  /** Text shown on the trigger button (e.g. the active track label or "1×"). */
+  triggerLabel: string;
+  /** title + aria-label for the trigger button. */
+  label: string;
+  /** aria-label for the listbox. */
+  menuLabel: string;
+  options: DropdownOption[];
+  onSelect: (index: number) => void;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [rect, setRect] = useState<DOMRect | null>(null);
+  const [focusIndex, setFocusIndex] = useState(0);
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLUListElement>(null);
+  const optionRefs = useRef<Array<HTMLLIElement | null>>([]);
+
+  const activeIndex = Math.max(
+    0,
+    options.findIndex((o) => o.selected),
+  );
+
+  const setOpenState = (next: boolean) => {
+    setOpen(next);
+    onOpenChange?.(next);
+  };
+  const openMenu = () => {
+    const r = buttonRef.current?.getBoundingClientRect();
+    if (r) setRect(r);
+    setFocusIndex(activeIndex);
+    setOpenState(true);
+  };
+  const closeMenu = (refocus = true) => {
+    setOpenState(false);
+    if (refocus) buttonRef.current?.focus();
+  };
+  const choose = (index: number) => {
+    onSelect(index);
+    closeMenu();
+  };
+
+  // While open: keep the menu anchored to the trigger and close on outside
+  // pointer / ESC. Listeners live on the shadow root (in-app clicks, where the
+  // real target is visible) and on document (page clicks outside the host).
+  useEffect(() => {
+    if (!open) return;
+    const root = wrapperRef.current?.getRootNode() as ShadowRoot | Document | null;
+    const host = root instanceof ShadowRoot ? (root.host as HTMLElement) : null;
+    const reposition = () => {
+      const r = buttonRef.current?.getBoundingClientRect();
+      if (r) setRect(r);
+    };
+    const onPointerDownInApp = (e: Event) => {
+      const t = e.target as Node;
+      if (!wrapperRef.current?.contains(t) && !menuRef.current?.contains(t)) closeMenu(false);
+    };
+    const onPointerDownPage = (e: Event) => {
+      if (host && !host.contains(e.target as Node)) closeMenu(false);
+    };
+    const onKeyDownRoot = (e: Event) => {
+      if ((e as KeyboardEvent).key === 'Escape') {
+        e.stopPropagation();
+        closeMenu();
+      }
+    };
+    root?.addEventListener('pointerdown', onPointerDownInApp, true);
+    document.addEventListener('pointerdown', onPointerDownPage, true);
+    root?.addEventListener('keydown', onKeyDownRoot, true);
+    window.addEventListener('resize', reposition);
+    window.addEventListener('scroll', reposition, true);
+    return () => {
+      root?.removeEventListener('pointerdown', onPointerDownInApp, true);
+      document.removeEventListener('pointerdown', onPointerDownPage, true);
+      root?.removeEventListener('keydown', onKeyDownRoot, true);
+      window.removeEventListener('resize', reposition);
+      window.removeEventListener('scroll', reposition, true);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // Roving focus: move DOM focus to the active option whenever it changes.
+  useEffect(() => {
+    if (open) optionRefs.current[focusIndex]?.focus();
+  }, [open, focusIndex]);
+
+  const onListKeyDown = (e: ReactKeyboardEvent) => {
+    const last = options.length - 1;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setFocusIndex((i) => (i >= last ? 0 : i + 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setFocusIndex((i) => (i <= 0 ? last : i - 1));
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      setFocusIndex(0);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      setFocusIndex(last);
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      choose(focusIndex);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closeMenu();
+    }
+  };
+
+  const layer = wrapperRef.current?.closest('.lf-layer') ?? null;
+
+  return (
+    <div className="lf-dropdown" ref={wrapperRef}>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="lf-btn lf-dropdown-trigger"
+        onClick={() => (open ? closeMenu() : openMenu())}
+        onKeyDown={(e) => {
+          if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            e.preventDefault();
+            openMenu();
+          }
+        }}
+        title={label}
+        aria-label={label}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+      >
+        <span className="lf-dropdown-trigger-label">{triggerLabel}</span>
+        <ChevronDown size={13} aria-hidden="true" />
+      </button>
+      {open &&
+        rect &&
+        layer &&
+        createPortal(
+          <ul
+            ref={menuRef}
+            className="lf-dropdown-menu"
+            role="listbox"
+            aria-label={menuLabel}
+            style={{
+              bottom: window.innerHeight - rect.top + 6,
+              right: window.innerWidth - rect.right,
+            }}
+            onKeyDown={onListKeyDown}
+            onPointerDown={(e) => e.stopPropagation()}
+          >
+            {options.map((o, i) => (
+              <li
+                key={o.key}
+                ref={(el) => {
+                  optionRefs.current[i] = el;
+                }}
+                role="option"
+                aria-selected={o.selected}
+                tabIndex={focusIndex === i ? 0 : -1}
+                className={`lf-dropdown-option ${o.selected ? 'lf-dropdown-option--active' : ''}`}
+                onClick={() => choose(i)}
+              >
+                <span className="lf-dropdown-check">
+                  {o.selected && <Check size={14} aria-hidden="true" />}
+                </span>
+                <span className="lf-dropdown-label">{o.label}</span>
+              </li>
+            ))}
+          </ul>,
+          layer,
+        )}
+    </div>
+  );
+}
 
 function SubtitlePanel({ ui, actions }: { ui: UIState; actions: UIActions }) {
   const s = ui.subtitleState!;
@@ -811,6 +1032,10 @@ function SubtitlePanel({ ui, actions }: { ui: UIState; actions: UIActions }) {
   // period so the cursor can travel from the subtitle to the toolbar (and back)
   // without it vanishing — like Figma/Notion floating toolbars. No click to pin.
   const [controlsVisible, setControlsVisible] = useState(false);
+  // Kept true while any toolbar dropdown (track / speed) is open so hover-out
+  // doesn't hide the toolbar out from under the menu. A ref (not state) so
+  // `scheduleHide` reads the live value synchronously when the menu closes.
+  const menuOpenRef = useRef(false);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pointerType = useRef<string>('mouse');
   const dragRef = useRef<{ dx: number; dy: number } | null>(null);
@@ -822,6 +1047,7 @@ function SubtitlePanel({ ui, actions }: { ui: UIState; actions: UIActions }) {
     setControlsVisible(true);
   };
   const scheduleHide = (ms: number) => {
+    if (menuOpenRef.current) return; // don't hide the toolbar while a dropdown is open
     if (hideTimer.current) clearTimeout(hideTimer.current);
     hideTimer.current = setTimeout(() => {
       hideTimer.current = null;
@@ -870,8 +1096,14 @@ function SubtitlePanel({ ui, actions }: { ui: UIState; actions: UIActions }) {
     transform: 'translateX(-50%)',
   };
 
-  const abLabel = !s.abLoop ? 'A-B' : s.abLoop.b === -1 ? 'B?' : 'A-B ✓';
   const stopToolbarPointer = (event: ReactPointerEvent) => event.stopPropagation();
+  // Shared by the track + speed dropdowns: keep the toolbar pinned while open,
+  // and resume the normal hide grace period once closed.
+  const onDropdownOpenChange = (nextOpen: boolean) => {
+    menuOpenRef.current = nextOpen;
+    if (nextOpen) showControls();
+    else scheduleHide(TOOLBAR_HIDE_AFTER_TOOLBAR_MS);
+  };
   // Track-mode gap (no active line): render nothing — collapse the surface box
   // so there's no empty bar and no "…".
   const surfaceEmpty = s.status === 'ready' && s.mode === 'track' && !s.original;
@@ -895,60 +1127,91 @@ function SubtitlePanel({ ui, actions }: { ui: UIState; actions: UIActions }) {
         <button
           className={`lf-btn ${ui.transcriptVisible ? 'lf-btn-primary' : ''}`}
           onClick={actions.subtitleToggleTranscript}
-          title="Show Transcript"
+          title="Transcript"
           aria-label="Transcript"
+          aria-pressed={ui.transcriptVisible}
         >
-          ≡ Transcript
+          <PanelRightOpen size={TOOLBAR_ICON_SIZE} aria-hidden="true" />
         </button>
-        <button className="lf-btn" onClick={actions.subtitlePrev} title="Previous Sentence" aria-label="Previous">⏮</button>
+        <button
+          className="lf-btn"
+          onClick={actions.subtitlePrev}
+          title="Previous Sentence"
+          aria-label="Previous Sentence"
+        >
+          <SkipBack size={TOOLBAR_ICON_SIZE} aria-hidden="true" />
+        </button>
         <button
           className={`lf-btn ${s.loopMode !== 'off' ? 'lf-btn-primary' : ''}`}
           onClick={actions.subtitleToggleLoop}
           title="Loop Current Sentence"
-          aria-label="Loop"
+          aria-label="Loop Current Sentence"
           aria-pressed={s.loopMode !== 'off'}
         >
-          🔁
+          <Repeat size={TOOLBAR_ICON_SIZE} aria-hidden="true" />
         </button>
-        <button className="lf-btn" onClick={actions.subtitleNext} title="Next Sentence" aria-label="Next">⏭</button>
+        <button
+          className="lf-btn"
+          onClick={actions.subtitleNext}
+          title="Next Sentence"
+          aria-label="Next Sentence"
+        >
+          <SkipForward size={TOOLBAR_ICON_SIZE} aria-hidden="true" />
+        </button>
         <button
           className={`lf-btn ${s.abLoop ? 'lf-btn-primary' : ''}`}
           onClick={actions.subtitleAB}
-          title="Loop Between Two Points"
-          aria-label="A-B loop"
+          title="A-B Loop"
+          aria-label="A-B Loop"
+          aria-pressed={!!s.abLoop}
         >
-          {abLabel}
+          <Repeat2 size={TOOLBAR_ICON_SIZE} aria-hidden="true" />
         </button>
         <button
           className={`lf-btn ${s.autoPause ? 'lf-btn-primary' : ''}`}
           onClick={actions.subtitleToggleAutoPause}
-          title="Pause After Every Sentence"
-          aria-label="Study"
+          title="Study Mode"
+          aria-label="Study Mode"
           aria-pressed={s.autoPause}
         >
-          Study
+          <GraduationCap size={TOOLBAR_ICON_SIZE} aria-hidden="true" />
         </button>
-        <select
-          className="lf-select"
-          value={s.playbackRate}
-          onChange={(event) => actions.subtitleSpeed(Number(event.target.value))}
-          title="Playback Speed"
-          aria-label="Playback Speed"
-        >
-          {SPEEDS.map((rate) => <option key={rate} value={rate}>{rate}×</option>)}
-        </select>
+        <ToolbarDropdown
+          label="Playback Speed"
+          menuLabel="Playback speeds"
+          triggerLabel={`${s.playbackRate}×`}
+          options={SPEEDS.map((rate) => ({
+            key: String(rate),
+            label: `${rate}×`,
+            selected: rate === s.playbackRate,
+          }))}
+          onSelect={(i) => actions.subtitleSpeed(SPEEDS[i]!)}
+          onOpenChange={onDropdownOpenChange}
+        />
         {s.tracks.length > 0 && (
-          <select
-            className="lf-select"
-            value={s.activeTrackId}
-            onChange={(event) => actions.subtitleSelectTrack(event.target.value)}
-            title="Subtitle Track"
-            aria-label="Subtitle Track"
-          >
-            {s.tracks.map((track) => <option key={track.id} value={track.id}>{track.label}</option>)}
-          </select>
+          <ToolbarDropdown
+            label="Subtitle Track"
+            menuLabel="Subtitle tracks"
+            triggerLabel={
+              s.tracks.find((t) => t.id === s.activeTrackId)?.label ?? s.tracks[0]?.label ?? 'CC'
+            }
+            options={s.tracks.map((t) => ({
+              key: t.id,
+              label: t.label,
+              selected: t.id === s.activeTrackId,
+            }))}
+            onSelect={(i) => actions.subtitleSelectTrack(s.tracks[i]!.id)}
+            onOpenChange={onDropdownOpenChange}
+          />
         )}
-        <button className="lf-btn" onClick={actions.subtitleBookmark} title="Bookmark Sentence" aria-label="Bookmark Sentence">🔖</button>
+        <button
+          className="lf-btn"
+          onClick={actions.subtitleBookmark}
+          title="Bookmark"
+          aria-label="Bookmark"
+        >
+          <Bookmark size={TOOLBAR_ICON_SIZE} aria-hidden="true" />
+        </button>
         <button
           className="lf-btn"
           onClick={actions.subtitleExplain}
@@ -956,9 +1219,16 @@ function SubtitlePanel({ ui, actions }: { ui: UIState; actions: UIActions }) {
           title={ui.aiAvailable ? 'AI Enhance Translation' : 'Configure AI in settings'}
           aria-label="AI Enhance Translation"
         >
-          ✨
+          <Sparkles size={TOOLBAR_ICON_SIZE} aria-hidden="true" />
         </button>
-        <button className="lf-btn" onClick={actions.toggleSubtitlePanel} title="Close Toolbar" aria-label="Close Toolbar">✕</button>
+        <button
+          className="lf-btn"
+          onClick={actions.toggleSubtitlePanel}
+          title="Close"
+          aria-label="Close"
+        >
+          <X size={TOOLBAR_ICON_SIZE} aria-hidden="true" />
+        </button>
       </div>
       <div
         className={`lf-subtitle-surface${surfaceEmpty ? ' lf-subtitle-surface--empty' : ''}`}

@@ -462,6 +462,12 @@
   background: rgba(255, 255, 255, 0.16);
 }
 
+/* Icon-first toolbar: render the Lucide SVG as a block so it fills the existing
+   button box cleanly (no inline-baseline gap) — button padding/height unchanged. */
+.lf-subtitle-toolbar .lf-btn svg {
+  display: block;
+}
+
 .lf-select {
   border: 1px solid var(--lf-border);
   background: var(--lf-bg);
@@ -469,6 +475,86 @@
   border-radius: 8px;
   padding: 3px 6px;
   font-size: 12.5px;
+}
+
+/* ---------- toolbar dropdowns (subtitle track + playback speed) ---------- */
+
+.lf-dropdown {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+}
+
+.lf-dropdown-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.lf-dropdown-trigger-label {
+  font-size: 12.5px;
+  line-height: 1.2;
+}
+
+/* Portaled to .lf-layer, so it sits outside the toolbar's clipping/transform.
+   Positioned via inline fixed top/right computed from the trigger's rect. */
+.lf-dropdown-menu {
+  position: fixed;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  min-width: 148px;
+  max-width: 280px;
+  max-height: 240px;
+  overflow-y: auto;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 10px;
+  background: rgba(20, 20, 20, 0.96);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  pointer-events: auto;
+  scrollbar-width: thin;
+  z-index: 2147483000;
+}
+
+.lf-dropdown-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  color: #fff;
+  font-size: 12.5px;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.lf-dropdown-option:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.lf-dropdown-option:focus-visible {
+  outline: 2px solid var(--lf-accent);
+  outline-offset: -2px;
+}
+
+.lf-dropdown-option--active {
+  background: var(--lf-accent-soft);
+}
+
+.lf-dropdown-option--active:hover {
+  background: color-mix(in srgb, var(--lf-accent) 30%, transparent);
+}
+
+.lf-dropdown-check {
+  display: inline-flex;
+  flex: 0 0 14px;
+  width: 14px;
+  color: var(--lf-accent);
+}
+
+.lf-dropdown-menu svg {
+  display: block;
 }
 
 @media (prefers-reduced-motion: reduce) {
