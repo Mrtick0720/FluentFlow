@@ -5,6 +5,7 @@ import type { ProviderSelection, ProviderSettings, UserSettings } from '@/shared
 import type { LanguageCode, TranslationProviderId } from '@/types/models';
 import { batchBy } from '@/utils/async';
 import { fnv1a64 } from '@/utils/hash';
+import { applyEntityConsistency, type EntityMap, type TranslationContext } from './entityMemory';
 import { TranslationError } from './provider';
 import { qualityTranslate, type Glossary, type QualitySegment } from './quality';
 import type { ProviderRegistry } from './registry';
@@ -25,6 +26,20 @@ export interface TranslateRequest {
   to: LanguageCode;
   provider?: ProviderSelection;
   refresh?: boolean;
+  /** Page domain + known entity renderings for consistency across batches. */
+  context?: TranslationContext;
+}
+
+/** Cache-key component for the entity renderings that apply to this text, so a
+ * translation made under different established renderings isn't reused. Texts
+ * without known entities keep their original key (cache stays warm). */
+function entityKeyPart(text: string, entities: EntityMap | undefined): string {
+  if (!entities) return '';
+  const relevant = Object.entries(entities)
+    .filter(([src]) => text.includes(src))
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([src, tgt]) => `${src}=${tgt}`);
+  return relevant.length > 0 ? `|ent:${relevant.join(',')}` : '';
 }
 
 /** Resolve a selection to the registry provider id and its endpoint config. */
@@ -54,6 +69,8 @@ export class TranslationService {
   async translate(req: TranslateRequest): Promise<{
     translations: string[];
     provider: TranslationProviderId;
+    /** Entity renderings learned in this call (LLM providers with context only). */
+    entities?: EntityMap;
   }> {
     const settings = await getSettings();
     const selection = req.provider ?? settings.translationProvider;
@@ -61,13 +78,15 @@ export class TranslationService {
     const provider = this.registry.get(providerId);
     const cacheEnabled = settings.cache.enabled;
     const ttlMs = settings.cache.ttlHours * 3600_000;
+    const context = req.context;
+    const known = context?.entities;
 
     const results = new Array<string>(req.texts.length);
     const missing: Array<{ index: number; text: string; key: string }> = [];
 
     for (let i = 0; i < req.texts.length; i++) {
       const text = req.texts[i]!;
-      const key = fnv1a64(`${selection}|${req.from}|${req.to}|${text}`);
+      const key = fnv1a64(`${selection}|${req.from}|${req.to}${entityKeyPart(text, known)}|${text}`);
       if (cacheEnabled && !req.refresh) {
         const hit = await cacheGet<string>('translation', key);
         if (hit !== undefined) {
@@ -78,6 +97,7 @@ export class TranslationService {
       missing.push({ index: i, text, key });
     }
 
+    const learned: EntityMap = {};
     const batches = batchBy(missing, MAX_BATCH_SEGMENTS, MAX_BATCH_CHARS, (m) => m.text.length);
     // Sub-batches of one request run concurrently — LLM latency dominates, so
     // overlapping requests translates the page far faster.
@@ -85,8 +105,21 @@ export class TranslationService {
       batches.map(async (batch) => {
         const texts = batch.map((m) => m.text);
         let translated: string[];
+        let reported: EntityMap | undefined;
         try {
-          translated = await provider.translate({ texts, from: req.from, to: req.to }, config);
+          if (context && provider.translateWithEntities) {
+            const out = await provider.translateWithEntities(
+              { texts, from: req.from, to: req.to, context },
+              config,
+            );
+            translated = out.translations;
+            reported = out.entities;
+          } else {
+            translated = await provider.translate(
+              { texts, from: req.from, to: req.to, context },
+              config,
+            );
+          }
         } catch (err) {
           // A model that can't return a clean JSON array fails the whole batch.
           // Degrade to one request per line, each recovered by the single-line
@@ -102,6 +135,14 @@ export class TranslationService {
           );
           if (translated.every((v) => !v)) throw err;
         }
+        // Pin known renderings before caching so the cache only ever holds
+        // consistent text; collect new renderings for the caller's page memory.
+        translated = applyEntityConsistency(texts, translated, known, reported);
+        if (reported) {
+          for (const [src, tgt] of Object.entries(reported)) {
+            if (!known?.[src]) learned[src] ??= tgt;
+          }
+        }
         for (let i = 0; i < batch.length; i++) {
           const { index, key } = batch[i]!;
           const value = translated[i] ?? '';
@@ -111,7 +152,11 @@ export class TranslationService {
       }),
     );
 
-    return { translations: results, provider: providerId };
+    return {
+      translations: results,
+      provider: providerId,
+      entities: Object.keys(learned).length > 0 ? learned : undefined,
+    };
   }
 
   /**

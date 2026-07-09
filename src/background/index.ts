@@ -164,7 +164,7 @@ const router = new MessageRouter()
     if (!baseUrl) throw new Error('未设置 Base URL');
     return { models: await fetchModelIds(baseUrl, apiKey) };
   })
-  .on('subtitle.smartTranslate', async ({ texts, to }) => {
+  .on('subtitle.smartTranslate', async ({ texts, to, context }) => {
     const settings = await getSettings();
     const { implId, config } = resolveProvider(settings.translationProvider, settings);
     // Only OpenAI-compatible chat providers can group + translate. `null` means
@@ -175,7 +175,7 @@ const router = new MessageRouter()
         ? { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' }
         : { baseUrl: '', model: '' };
     if (!config.baseUrl && !defaults.baseUrl) return { sentences: null };
-    return { sentences: await smartGroupTranslate(config, texts, to, defaults) };
+    return { sentences: await smartGroupTranslate(config, texts, to, defaults, context) };
   })
   .on('cache.clear', async ({ scope }) => {
     await cacheClear(scope === 'all' ? 'all' : scope);

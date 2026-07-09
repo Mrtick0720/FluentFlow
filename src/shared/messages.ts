@@ -12,6 +12,7 @@ import type {
 } from '@/types/models';
 import type { ProviderSelection, UserSettings } from '@/shared/settings';
 import type { SmartSentence } from '@/services/subtitle/smart';
+import type { EntityMap, TranslationContext } from '@/services/translation/entityMemory';
 import type { Glossary, QualitySegment } from '@/services/translation/quality';
 
 /**
@@ -28,8 +29,15 @@ export interface RequestMap {
       provider?: ProviderSelection;
       /** skip cache read (still writes) */
       refresh?: boolean;
+      /** page domain + known entity renderings for cross-batch consistency */
+      context?: TranslationContext;
     };
-    res: { translations: string[]; provider: TranslationProviderId };
+    res: {
+      translations: string[];
+      provider: TranslationProviderId;
+      /** entity renderings newly learned in this call */
+      entities?: EntityMap;
+    };
   };
   /** High-quality AI page translation: LLM + surrounding context + shared glossary. */
   'translation.translateQuality': {
@@ -90,7 +98,7 @@ export interface RequestMap {
   };
   /** Group ASR caption fragments into sentences + translate them (LLM only). */
   'subtitle.smartTranslate': {
-    req: { texts: string[]; to: LanguageCode };
+    req: { texts: string[]; to: LanguageCode; context?: TranslationContext };
     res: { sentences: SmartSentence[] | null };
   };
   'permissions.requestOrigin': { req: { origin: string }; res: { granted: boolean } };

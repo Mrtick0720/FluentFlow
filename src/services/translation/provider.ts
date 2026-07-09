@@ -1,10 +1,21 @@
 import type { LanguageCode, TranslationErrorCode, TranslationProviderId } from '@/types/models';
 import type { ProviderSettings } from '@/shared/settings';
+import type { EntityMap, TranslationContext } from './entityMemory';
+
+export type { EntityMap, TranslationContext } from './entityMemory';
 
 export interface TranslateParams {
   texts: string[];
   from: LanguageCode; // 'auto' allowed
   to: LanguageCode;
+  /** Page domain + known entity renderings; MT providers ignore it. */
+  context?: TranslationContext;
+}
+
+export interface EntityAwareTranslation {
+  translations: string[];
+  /** Renderings the model reported using for detected proper nouns. */
+  entities?: EntityMap;
 }
 
 export interface TranslationProvider {
@@ -13,6 +24,11 @@ export interface TranslationProvider {
   readonly requiresKey: boolean;
   /** Translate texts in order; must return one translation per input text. */
   translate(params: TranslateParams, config: ProviderSettings): Promise<string[]>;
+  /** LLM providers that honour entity context and report the renderings used. */
+  translateWithEntities?(
+    params: TranslateParams,
+    config: ProviderSettings,
+  ): Promise<EntityAwareTranslation>;
 }
 
 export class TranslationError extends Error {

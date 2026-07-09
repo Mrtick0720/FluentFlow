@@ -54,7 +54,8 @@ Rules:
 - Translate ONLY each segment's "text". "before"/"after" are neighbouring paragraphs provided for context — use them to resolve references (this, that, it, former, latter, instead, however …) but do NOT translate or output them.
 - GLOSSARY: each entry maps a source term to {"translation", "domain"}. Reuse every given translation exactly; this keeps terminology consistent across the document.
 - Segments with "title":true are headings — render them as a natural, professional title that preserves the author's intent, not a literal translation.
-- You may split long sentences so the ${toName} reads naturally. Keep people's names in their original script on first use. Translate idioms by meaning, not words.
+- You may split long sentences so the ${toName} reads naturally. Translate idioms by meaning, not words.
+- PROPER NAMES: podcasts, YouTube channels, products, programs, organizations, people and book/movie/song titles: if the name has a well-known established ${toName} rendering, use it (e.g. "the UN" → 联合国, "Elon Musk" → 埃隆·马斯克, "Radio Davos" → 《达沃斯电台》, "Kawhi Leonard" → 科怀·伦纳德, "Adam Silver" → 亚当·萧华 — established renderings are often NOT literal transliterations). Otherwise copy the name verbatim in the original script. NEVER invent a new transliteration — if you are not certain an established rendering exists, keep the original.
 
 Respond with ONLY a JSON object, no markdown, no commentary:
 {"translations":["...", ...], "domain":"...", "glossary":{"term":{"translation":"...","domain":"..."}, ...}}

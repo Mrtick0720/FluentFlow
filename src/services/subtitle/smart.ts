@@ -1,5 +1,6 @@
 import type { ProviderSettings } from '@/shared/settings';
 import type { SubtitleSegment } from '@/types/models';
+import type { TranslationContext } from '@/services/translation/entityMemory';
 import { normalizeOpenAIBaseUrl } from '@/utils/url';
 
 /** One sentence the model produced: its (rough) English text and translation. */
@@ -93,9 +94,17 @@ export async function smartGroupTranslate(
   words: string[],
   to: string,
   defaults: { baseUrl: string; model: string },
+  context?: TranslationContext,
 ): Promise<SmartSentence[]> {
   const baseUrl = normalizeOpenAIBaseUrl(config.baseUrl || defaults.baseUrl);
   const model = config.model || defaults.model;
+  let system = SYSTEM.replace('{TO}', to);
+  if (context?.domain && context.domain !== 'general') {
+    system += `\nThe video is about "${context.domain}" — use that domain's standard terminology.`;
+  }
+  if (context?.entities && Object.keys(context.entities).length > 0) {
+    system += `\nKNOWN ENTITY TRANSLATIONS already established for this video — reuse each one EXACTLY wherever the name appears; never switch to an alternative rendering:\n${JSON.stringify(context.entities)}`;
+  }
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
     headers: {
@@ -105,7 +114,7 @@ export async function smartGroupTranslate(
     body: JSON.stringify({
       model,
       messages: [
-        { role: 'system', content: SYSTEM.replace('{TO}', to) },
+        { role: 'system', content: system },
         { role: 'user', content: JSON.stringify(words) },
       ],
       temperature: 0.2,

@@ -18,6 +18,8 @@ import { VideoAdapterRegistry } from '@/services/video/adapter';
 import { SubtitleController } from '@/services/video/controller';
 import { sendRequest, type Response, type TabEnvelope } from '@/shared/messages';
 import { shouldAutoTranslate, type ProviderSelection, type UserSettings } from '@/shared/settings';
+import { classifyDomain, type PageDomain } from '@/services/translation/domainClassifier';
+import { EntityMemory, type TranslationContext } from '@/services/translation/entityMemory';
 import type { Glossary, QualitySegment } from '@/services/translation/quality';
 import type { DisplayMode } from '@/types/models';
 import { extractPageText, sentenceAround } from '@/utils/dom';
@@ -70,6 +72,23 @@ async function main() {
   // Domain inferred by the first AI batch, reused by the rest (no re-inference).
   let pageDomain: string | undefined;
 
+  // Page-level entity consistency: one memory shared by page translation and
+  // subtitles, so a name keeps a single rendering across all batches.
+  const entityMemory = new EntityMemory();
+  let classifiedDomain: PageDomain | undefined;
+  const pageDomainClass = (): PageDomain =>
+    (classifiedDomain ??= classifyDomain({
+      hostname: location.hostname,
+      title: document.title,
+      metadata:
+        document.querySelector('meta[name="description"]')?.getAttribute('content') ?? undefined,
+      textSample: document.body?.innerText?.slice(0, 2000),
+    }));
+  const translationContext = (): TranslationContext => ({
+    domain: pageDomainClass(),
+    entities: entityMemory.snapshot(),
+  });
+
   // Resolve an OpenAI-compatible endpoint for AI 精译 from the user's config.
   const aiTranslationProvider = (): ProviderSelection => {
     const p = settings.translationProvider;
@@ -86,7 +105,9 @@ async function main() {
       texts,
       from: settings.sourceLanguage,
       to: settings.targetLanguage,
+      context: translationContext(),
     });
+    entityMemory.recordAll(res.entities, { domain: pageDomainClass() });
     return res.translations;
   };
 
@@ -100,7 +121,13 @@ async function main() {
         domain: pageDomain,
         glossary: pageGlossary,
       });
-      if (res.glossary) pageGlossary = { ...pageGlossary, ...res.glossary };
+      if (res.glossary) {
+        pageGlossary = { ...pageGlossary, ...res.glossary };
+        // Share proper-noun renderings with the fast/subtitle pipeline too.
+        for (const [term, entry] of Object.entries(res.glossary)) {
+          if (/^[A-Z]/.test(term)) entityMemory.record(term, entry.translation, { domain: entry.domain });
+        }
+      }
       if (!pageDomain && res.domain) pageDomain = res.domain; // lock in after batch 1
       return res.translations;
     }
@@ -109,7 +136,9 @@ async function main() {
       from: settings.sourceLanguage,
       to: settings.targetLanguage,
       provider: settings.pageTranslationProvider,
+      context: translationContext(),
     });
+    entityMemory.recordAll(res.entities, { domain: pageDomainClass() });
     return res.translations;
   };
 
@@ -153,8 +182,11 @@ async function main() {
     if (!translator.active) {
       translator.setMode(mode);
       pageMode = quality;
-      pageGlossary = {}; // fresh glossary + domain per translation run
-      pageDomain = undefined;
+      // Fresh run, but seeded with what the page already established: entity
+      // renderings from earlier subtitle/fast batches and the deterministic
+      // domain classification (the model still refines a 'general' page).
+      pageGlossary = entityMemory.toGlossary();
+      pageDomain = pageDomainClass() === 'general' ? undefined : pageDomainClass();
       translator.setQuality(quality === 'ai');
       void sendRequest('settings.set', {
         patch: { displayMode: mode, pageTranslationMode: quality },
@@ -185,7 +217,13 @@ async function main() {
     onDebug: (info) => uiStore.set({ subtitleDebug: info }),
     onTranscript: (segments) => uiStore.set({ transcript: segments }),
     smartTranslate: async (texts) =>
-      (await sendRequest('subtitle.smartTranslate', { texts, to: settings.targetLanguage })).sentences,
+      (
+        await sendRequest('subtitle.smartTranslate', {
+          texts,
+          to: settings.targetLanguage,
+          context: translationContext(),
+        })
+      ).sentences,
   });
 
   // Auto-open coordination. Opening in live mode and then upgrading to the full
