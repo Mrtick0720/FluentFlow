@@ -183,11 +183,13 @@ describe('TranslationService entity pipeline (regression)', () => {
         entities: { 'Kawhi Leonard': '科怀·伦纳德', Raptors: '猛龙队' },
       }),
     );
+    // domain 'general' → no built-in glossary; this exercises the pure
+    // learned-memory path (built-in priority is covered in its own suite).
     const first = await service.translate({
       texts: [REGRESSION_TEXT_1],
       from: 'en',
       to: 'zh-CN',
-      context: { domain: 'sports.nba', entities: memory.snapshot() },
+      context: { domain: 'general', entities: memory.snapshot() },
     });
     expect(first.translations[0]).toContain('科怀·伦纳德');
     expect(first.entities).toMatchObject({ 'Kawhi Leonard': '科怀·伦纳德', Raptors: '猛龙队' });
@@ -205,7 +207,7 @@ describe('TranslationService entity pipeline (regression)', () => {
       texts: [REGRESSION_TEXT_2],
       from: 'en',
       to: 'zh-CN',
-      context: { domain: 'sports.nba', entities: memory.snapshot() },
+      context: { domain: 'general', entities: memory.snapshot() },
     });
     memory.recordAll(second.entities);
 

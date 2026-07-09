@@ -67,6 +67,9 @@ export function buildTranslationSystem(
   const known = context.entities ?? {};
   if (Object.keys(known).length > 0) {
     system += `\nKNOWN ENTITY TRANSLATIONS already established on this page — reuse each one EXACTLY wherever the name appears; never switch to an alternative rendering:\n${JSON.stringify(known)}`;
+    if (context.domain === 'sports.nba' || context.domain === 'sports') {
+      system += `\nThis is NBA/sports content: for player and team names in the glossary above, the glossary rendering is MANDATORY. NEVER invent your own Chinese transliteration for an NBA player or team name.`;
+    }
   }
   if (candidates && candidates.length > 0) {
     system += `\nDetected proper nouns in this batch: ${JSON.stringify(candidates)}. Add to your JSON response an "entities" object mapping each of these names (verbatim source) to the exact rendering you used in the translation: {"translations":[...], "entities":{"Name":"rendering"}}.`;

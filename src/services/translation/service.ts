@@ -5,6 +5,7 @@ import type { ProviderSelection, ProviderSettings, UserSettings } from '@/shared
 import type { LanguageCode, TranslationProviderId } from '@/types/models';
 import { batchBy } from '@/utils/async';
 import { fnv1a64 } from '@/utils/hash';
+import { builtinEntityMap, builtinVariants } from './builtinGlossary';
 import { applyEntityConsistency, type EntityMap, type TranslationContext } from './entityMemory';
 import { TranslationError } from './provider';
 import { qualityTranslate, type Glossary, type QualitySegment } from './quality';
@@ -78,8 +79,13 @@ export class TranslationService {
     const provider = this.registry.get(providerId);
     const cacheEnabled = settings.cache.enabled;
     const ttlMs = settings.cache.ttlHours * 3600_000;
-    const context = req.context;
+    // Built-in canonical renderings outrank whatever the page has learned, so
+    // a wrong first rendering can never lock in for a glossary entity.
+    const context = req.context
+      ? { ...req.context, entities: { ...req.context.entities, ...builtinEntityMap(req.context.domain) } }
+      : undefined;
     const known = context?.entities;
+    const variants = builtinVariants(context?.domain);
 
     const results = new Array<string>(req.texts.length);
     const missing: Array<{ index: number; text: string; key: string }> = [];
@@ -137,7 +143,7 @@ export class TranslationService {
         }
         // Pin known renderings before caching so the cache only ever holds
         // consistent text; collect new renderings for the caller's page memory.
-        translated = applyEntityConsistency(texts, translated, known, reported);
+        translated = applyEntityConsistency(texts, translated, known, reported, variants);
         if (reported) {
           for (const [src, tgt] of Object.entries(reported)) {
             if (!known?.[src]) learned[src] ??= tgt;

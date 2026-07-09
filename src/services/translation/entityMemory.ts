@@ -121,17 +121,21 @@ function replaceExact(text: string, from: string, to: string): string {
 /**
  * Conservative post-processing: for every source text containing a known
  * entity, make the corresponding output use the stored rendering.
- * Two safe moves only:
- *  1. the output kept the source verbatim → replace source with stored target;
- *  2. the model itself reported which rendering it used and it differs from
- *     the stored one → replace that exact reported string.
- * Anything else is left alone — blind fuzzy replacement corrupts text.
+ * Three safe moves only:
+ *  1. the model itself reported which rendering it used and it differs from
+ *     the stored one → replace that exact reported string;
+ *  2. a known wrong variant of this entity appears → normalize it;
+ *  3. the output kept the source verbatim → replace source with stored target.
+ * Every move is gated on the FULL source name appearing in the source text
+ * (a bare "Leonard" never triggers anything) and anything else is left
+ * alone — blind fuzzy replacement corrupts text.
  */
 export function applyEntityConsistency(
   sources: string[],
   outputs: string[],
   known: EntityMap | undefined,
   reported?: EntityMap,
+  variants?: Record<string, string[]>,
 ): string[] {
   if (!known) return outputs;
   const entries = Object.entries(known).filter(([src, tgt]) => src && tgt && src !== tgt);
@@ -143,11 +147,14 @@ export function applyEntityConsistency(
     let result = output;
     for (const [src, tgt] of entries) {
       if (!source.includes(src)) continue;
-      if (result.includes(tgt)) continue; // already consistent
       const alt = reported?.[src];
-      if (alt && alt !== tgt && alt !== src && result.includes(alt)) {
+      if (alt && alt !== tgt && alt !== src) {
         result = replaceExact(result, alt, tgt);
-      } else if (result.includes(src)) {
+      }
+      for (const variant of variants?.[src] ?? []) {
+        if (variant !== tgt) result = replaceExact(result, variant, tgt);
+      }
+      if (!result.includes(tgt) && result.includes(src)) {
         result = replaceExact(result, src, tgt);
       }
     }

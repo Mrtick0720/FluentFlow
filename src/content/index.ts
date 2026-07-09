@@ -18,6 +18,7 @@ import { VideoAdapterRegistry } from '@/services/video/adapter';
 import { SubtitleController } from '@/services/video/controller';
 import { sendRequest, type Response, type TabEnvelope } from '@/shared/messages';
 import { shouldAutoTranslate, type ProviderSelection, type UserSettings } from '@/shared/settings';
+import { builtinEntityMap, builtinGlossary } from '@/services/translation/builtinGlossary';
 import { classifyDomain, type PageDomain } from '@/services/translation/domainClassifier';
 import { EntityMemory, type TranslationContext } from '@/services/translation/entityMemory';
 import type { Glossary, QualitySegment } from '@/services/translation/quality';
@@ -84,10 +85,11 @@ async function main() {
         document.querySelector('meta[name="description"]')?.getAttribute('content') ?? undefined,
       textSample: document.body?.innerText?.slice(0, 2000),
     }));
-  const translationContext = (): TranslationContext => ({
-    domain: pageDomainClass(),
-    entities: entityMemory.snapshot(),
-  });
+  const translationContext = (): TranslationContext => {
+    const domain = pageDomainClass();
+    // Built-in canonical renderings outrank learned ones (merge order matters).
+    return { domain, entities: { ...entityMemory.snapshot(), ...builtinEntityMap(domain) } };
+  };
 
   // Resolve an OpenAI-compatible endpoint for AI 精译 from the user's config.
   const aiTranslationProvider = (): ProviderSelection => {
@@ -185,7 +187,8 @@ async function main() {
       // Fresh run, but seeded with what the page already established: entity
       // renderings from earlier subtitle/fast batches and the deterministic
       // domain classification (the model still refines a 'general' page).
-      pageGlossary = entityMemory.toGlossary();
+      // Built-in canonical renderings win over learned ones.
+      pageGlossary = { ...entityMemory.toGlossary(), ...builtinGlossary(pageDomainClass()) };
       pageDomain = pageDomainClass() === 'general' ? undefined : pageDomainClass();
       translator.setQuality(quality === 'ai');
       void sendRequest('settings.set', {
