@@ -39,6 +39,31 @@ describe('extractEntityCandidates', () => {
     const out = extractEntityCandidates(['Raptors won again.', 'Fans love the Raptors.']);
     expect(out).toContain('Raptors');
   });
+
+  it('breaks candidate chains at a possessive boundary (curly apostrophe)', () => {
+    const out = extractEntityCandidates([
+      'Trade on hold until Clippers’ Aspiration investigation ends.',
+    ]);
+    expect(out).toContain('Clippers');
+    expect(out).toContain('Aspiration');
+    expect(out).not.toContain('Clippers’ Aspiration');
+  });
+
+  it('breaks candidate chains at a possessive boundary (straight apostrophe)', () => {
+    const out = extractEntityCandidates([
+      "Trade on hold until Clippers' Aspiration investigation ends.",
+    ]);
+    expect(out).toContain('Clippers');
+    expect(out).toContain('Aspiration');
+    expect(out).not.toContain("Clippers' Aspiration");
+  });
+
+  it("breaks at 's possessives and strips the marker", () => {
+    const out = extractEntityCandidates(["Kawhi Leonard's Raptors debut is near."]);
+    expect(out).toContain('Kawhi Leonard');
+    expect(out).toContain('Raptors');
+    expect(out).not.toContain("Kawhi Leonard's Raptors");
+  });
 });
 
 describe('EntityMemory', () => {
@@ -100,6 +125,28 @@ describe('prompt injection', () => {
     ).toEqual({ Raptors: '猛龙队' });
     expect(parseReportedEntities('{"translations":["x"]}')).toBeUndefined();
     expect(parseReportedEntities('not json')).toBeUndefined();
+  });
+
+  it('rejects hedged renderings with alternatives joined by "/"', () => {
+    expect(
+      parseReportedEntities(
+        '{"translations":["x"],"entities":{"Aspiration":"野心/ Aspiration","Raptors":"猛龙"}}',
+      ),
+    ).toEqual({ Raptors: '猛龙' });
+    expect(
+      parseReportedEntities('{"translations":["x"],"entities":{"Aspiration":"野心/Aspiration"}}'),
+    ).toBeUndefined();
+  });
+
+  it('instructs the model that renderings must match the translation and never use "/"', () => {
+    const system = buildTranslationSystem(
+      'English',
+      'Simplified Chinese',
+      { domain: 'sports.nba', entities: {} },
+      ['Aspiration'],
+    );
+    expect(system).toContain('never multiple alternatives joined by "/"');
+    expect(system).toContain('exactly the single form that appears in your translation');
   });
 });
 

@@ -51,26 +51,44 @@ export function extractEntityCandidates(texts: string[], max = 24): string[] {
   }
   const seen = new Map<string, Seen>();
 
+  const consider = (text: string, raw: string, rawIndex: number) => {
+    let candidate = raw;
+    let index = rawIndex;
+    // Strip a leading grammatical capital ("The Raptors won" → "Raptors").
+    const words = candidate.split(/\s+/);
+    while (words.length > 1 && isStopword(words[0]!)) {
+      index += words[0]!.length + 1;
+      words.shift();
+    }
+    candidate = words.join(' ').replace(/[.,;:!?'’]+$/, '');
+    if (!candidate || !/^[A-Z]/.test(candidate)) return;
+    if (words.length === 1 && (isStopword(candidate) || candidate.length < 2)) return;
+
+    const key = candidate.toLowerCase();
+    const entry = seen.get(key) ?? { count: 0, midSentence: false, multiWord: false, display: candidate };
+    entry.count++;
+    entry.multiWord ||= words.length > 1;
+    entry.midSentence ||= !atSentenceStart(text, index);
+    seen.set(key, entry);
+  };
+
   for (const text of texts) {
     for (const m of text.matchAll(NAME_RE)) {
-      let candidate = m[0]!;
-      let index = m.index!;
-      // Strip a leading grammatical capital ("The Raptors won" → "Raptors").
-      const words = candidate.split(/\s+/);
-      while (words.length > 1 && isStopword(words[0]!)) {
-        index += words[0]!.length + 1;
-        words.shift();
+      const run = m[0]!;
+      // A possessive ends a name: "Clippers’ Aspiration" is the Clippers'
+      // (possessive) Aspiration — two separate entities, never one candidate.
+      const tokens = [...run.matchAll(/\S+/g)].map((t) => ({ word: t[0]!, at: t.index! }));
+      let chunkStart = 0;
+      for (let k = 0; k < tokens.length; k++) {
+        const boundary = k < tokens.length - 1 && /['’]s?$/.test(tokens[k]!.word);
+        if (!boundary && k < tokens.length - 1) continue;
+        const first = tokens[chunkStart]!;
+        const last = tokens[k]!;
+        let chunk = run.slice(first.at, last.at + last.word.length);
+        if (boundary) chunk = chunk.replace(/['’]s?$/, '');
+        consider(text, chunk, m.index! + first.at);
+        chunkStart = k + 1;
       }
-      candidate = words.join(' ').replace(/[.,;:!?]+$/, '');
-      if (!candidate || !/^[A-Z]/.test(candidate)) continue;
-      if (words.length === 1 && (isStopword(candidate) || candidate.length < 2)) continue;
-
-      const key = candidate.toLowerCase();
-      const entry = seen.get(key) ?? { count: 0, midSentence: false, multiWord: false, display: candidate };
-      entry.count++;
-      entry.multiWord ||= words.length > 1;
-      entry.midSentence ||= !atSentenceStart(text, index);
-      seen.set(key, entry);
     }
   }
 

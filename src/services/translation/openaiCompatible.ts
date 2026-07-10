@@ -74,7 +74,7 @@ export function buildTranslationSystem(
     system += `\nThe glossary above ONLY fixes how those names are rendered. You must still translate every sentence FULLY into ${toName} — never output the source sentence unchanged or with only the names swapped.`;
   }
   if (candidates && candidates.length > 0) {
-    system += `\nDetected proper nouns in this batch: ${JSON.stringify(candidates)}. Add to your JSON response an "entities" object mapping each of these names (verbatim source) to the exact rendering you used in the translation: {"translations":[...], "entities":{"Name":"rendering"}}.`;
+    system += `\nDetected proper nouns in this batch: ${JSON.stringify(candidates)}. Add to your JSON response an "entities" object mapping each of these names (verbatim source) to the exact rendering you used in the translation: {"translations":[...], "entities":{"Name":"rendering"}}. Each rendering must be exactly the single form that appears in your translation — never multiple alternatives joined by "/" or given in parentheses, and never a form that does not appear in the translation.`;
   }
   return system;
 }
@@ -163,7 +163,12 @@ export function parseReportedEntities(content: string): EntityMap | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const out: EntityMap = {};
   for (const [source, target] of Object.entries(raw as Record<string, unknown>)) {
-    if (source && typeof target === 'string' && target.trim()) out[source] = target.trim();
+    if (!source || typeof target !== 'string') continue;
+    const rendering = target.trim();
+    // A hedged rendering ("野心/Aspiration") is not a rendering — dropping it
+    // keeps junk out of the page entity memory.
+    if (!rendering || rendering.includes('/')) continue;
+    out[source] = rendering;
   }
   return Object.keys(out).length > 0 ? out : undefined;
 }
