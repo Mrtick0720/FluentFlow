@@ -1,5 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { parseQualityJson } from '@/services/translation/quality';
+import { parseQualityJson, qualitySystemPrompt } from '@/services/translation/quality';
+
+describe('qualitySystemPrompt faithfulness constraint', () => {
+  it('requires modifier clauses to stay attached and temporal anchors kept', () => {
+    const system = qualitySystemPrompt('en', 'zh-CN');
+    expect(system).toContain('FAITHFUL RESTRUCTURING');
+    expect(system).toContain('stay attached to the same clause or entity they modify');
+    expect(system).toContain('never drop or re-scope a temporal anchor');
+    expect(system).toContain('"days after"');
+    expect(system).toContain('"after eight seasons"');
+    // The restructuring license it constrains is still present.
+    expect(system).toContain('You may split long sentences');
+  });
+});
 
 describe('parseQualityJson', () => {
   it('parses translations, domain, and a domain-tagged glossary', () => {

@@ -39,7 +39,7 @@ export interface QualityResult {
   domain?: string;
 }
 
-function systemPrompt(from: string, to: string): string {
+export function qualitySystemPrompt(from: string, to: string): string {
   const fromName = from === 'auto' ? 'the detected source language' : languageName(from);
   const toName = languageName(to);
   return `You are LinguaFlow's professional bilingual translation engine. Translate from ${fromName} to ${toName} to give the reader a high-quality bilingual reading experience: natural and fluent, faithful to the author's meaning, tone, logic and style. Never translate word-for-word, never summarize, never omit, never invent.
@@ -55,6 +55,7 @@ Rules:
 - GLOSSARY: each entry maps a source term to {"translation", "domain"}. Reuse every given translation exactly; this keeps terminology consistent across the document.
 - Segments with "title":true are headings — render them as a natural, professional title that preserves the author's intent, not a literal translation.
 - You may split long sentences so the ${toName} reads naturally. Translate idioms by meaning, not words.
+- FAITHFUL RESTRUCTURING: when reordering or splitting for natural ${toName}, the meaning must survive EXACTLY. Temporal, causal, conditional and other modifier clauses stay attached to the same clause or entity they modify in the source; never drop or re-scope a temporal anchor such as "days after", "after eight seasons", "before", "until".
 - PROPER NAMES: podcasts, YouTube channels, products, programs, organizations, people and book/movie/song titles: if the name has a well-known established ${toName} rendering, use it (e.g. "the UN" → 联合国, "Elon Musk" → 埃隆·马斯克, "Radio Davos" → 《达沃斯电台》, "Kawhi Leonard" → 科怀·伦纳德, "Adam Silver" → 亚当·萧华 — established renderings are often NOT literal transliterations). Otherwise copy the name verbatim in the original script. NEVER invent a new transliteration — if you are not certain an established rendering exists, keep the original.
 
 Respond with ONLY a JSON object, no markdown, no commentary:
@@ -97,7 +98,7 @@ export async function qualityTranslate(
       body: JSON.stringify({
         model,
         messages: [
-          { role: 'system', content: systemPrompt(req.from, req.to) },
+          { role: 'system', content: qualitySystemPrompt(req.from, req.to) },
           { role: 'user', content: JSON.stringify(userPayload) },
         ],
         temperature: 0.2,

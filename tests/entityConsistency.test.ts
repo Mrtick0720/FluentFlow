@@ -119,6 +119,21 @@ describe('prompt injection', () => {
     expect(system).not.toContain('entities');
   });
 
+  it('always carries the faithfulness constraint (with and without context)', () => {
+    for (const system of [
+      buildTranslationSystem('English', 'Simplified Chinese'),
+      buildTranslationSystem('English', 'Simplified Chinese', {
+        domain: 'sports.nba',
+        entities: { Lakers: '湖人' },
+      }),
+    ]) {
+      expect(system).toContain('must stay attached to the same clause or entity they modify');
+      expect(system).toContain('Never drop or re-scope a temporal anchor');
+      expect(system).toContain('"days after"');
+      expect(system).toContain('"after eight seasons"');
+    }
+  });
+
   it('parses the reported entities object leniently', () => {
     expect(
       parseReportedEntities('{"translations":["x"],"entities":{"Raptors":"猛龙队","bad":1}}'),
