@@ -237,12 +237,14 @@ export class TranslationService {
 
     let glossary = req.glossary ?? {};
     let domain = req.domain;
-    // Context inflates each request, so keep batches small; run them in order so
-    // the glossary accumulates and later paragraphs inherit earlier choices.
+    // Context inflates each request, so cap batches; run them in order so the
+    // glossary accumulates and later paragraphs inherit earlier choices.
+    // Segments are sentence-level since 0.6.0 (smaller, more numerous), so the
+    // caps are sized to keep the request count on par with paragraph units.
     const batches = batchBy(
       missing,
-      12,
-      3000,
+      24,
+      4000,
       (m) => m.seg.text.length + (m.seg.before?.length ?? 0) + (m.seg.after?.length ?? 0),
     );
     for (const batch of batches) {

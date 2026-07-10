@@ -22,6 +22,7 @@ import { builtinEntityMap, builtinGlossary } from '@/services/translation/builti
 import { classifyDomain, type PageDomain } from '@/services/translation/domainClassifier';
 import { EntityMemory, type TranslationContext } from '@/services/translation/entityMemory';
 import type { Glossary, QualitySegment } from '@/services/translation/quality';
+import { expandSegments, recomposeBlocks } from '@/services/translation/sentenceUnits';
 import type { DisplayMode } from '@/types/models';
 import { extractPageText, sentenceAround } from '@/utils/dom';
 import { PageTranslator } from './pageTranslator';
@@ -114,9 +115,12 @@ async function main() {
   };
 
   const translatePage = async (segments: QualitySegment[]) => {
+    // Sentence-aware units: each block is split into sentences so the model
+    // parses one sentence at a time; the block is recomposed afterwards.
     if (pageMode === 'ai') {
+      const { units, counts } = expandSegments(segments, true);
       const res = await sendRequest('translation.translateQuality', {
-        segments,
+        segments: units,
         from: settings.sourceLanguage,
         to: settings.targetLanguage,
         provider: aiTranslationProvider(),
@@ -131,17 +135,18 @@ async function main() {
         }
       }
       if (!pageDomain && res.domain) pageDomain = res.domain; // lock in after batch 1
-      return res.translations;
+      return recomposeBlocks(res.translations, counts);
     }
+    const { units, counts } = expandSegments(segments, false);
     const res = await sendRequest('translation.translate', {
-      texts: segments.map((s) => s.text),
+      texts: units.map((u) => u.text),
       from: settings.sourceLanguage,
       to: settings.targetLanguage,
       provider: settings.pageTranslationProvider,
       context: translationContext(),
     });
     entityMemory.recordAll(res.entities, { domain: pageDomainClass() });
-    return res.translations;
+    return recomposeBlocks(res.translations, counts);
   };
 
   let errorToastShown = false;
