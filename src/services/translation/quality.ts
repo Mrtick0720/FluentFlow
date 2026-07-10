@@ -56,6 +56,12 @@ Rules:
 - Segments with "title":true are headings — render them as a natural, professional title that preserves the author's intent, not a literal translation.
 - You may split long sentences so the ${toName} reads naturally. Translate idioms by meaning, not words.
 - FAITHFUL RESTRUCTURING: when reordering or splitting for natural ${toName}, the meaning must survive EXACTLY. Temporal, causal, conditional and other modifier clauses stay attached to the same clause or entity they modify in the source; never drop or re-scope a temporal anchor such as "days after", "after eight seasons", "before", "until".
+- DISCOURSE COHERENCE: "before" and "after" exist ONLY to help you understand the current "text". Translate ONLY the current "text"; never output any words from the neighbouring sentences. Use the neighbours to resolve pronouns, omitted subjects, discourse references, entity references, demonstratives, and comparative references:
+  - Contrastive pairs stay parallel: if the previous sentence says "Some teams..." (一些球队……), then "Others..." means the same kind of entity — 其他球队……, NOT 其他人……
+  - "He" / "She" / "They": when a neighbouring sentence clearly establishes who, translate the way ${toName} naturally prefers — an explicit noun instead of an ambiguous pronoun where that reads better.
+  - "This decision" and similar demonstratives: when the reference is established in the previous sentence, translate naturally rather than literally.
+  - "The former" / "the latter": resolve using the neighbouring context whenever necessary.
+  Never invent information — only make an existing reference explicit when ${toName} requires it.
 - PROPER NAMES: podcasts, YouTube channels, products, programs, organizations, people and book/movie/song titles: if the name has a well-known established ${toName} rendering, use it (e.g. "the UN" → 联合国, "Elon Musk" → 埃隆·马斯克, "Radio Davos" → 《达沃斯电台》, "Kawhi Leonard" → 科怀·伦纳德, "Adam Silver" → 亚当·萧华 — established renderings are often NOT literal transliterations). Otherwise copy the name verbatim in the original script. NEVER invent a new transliteration — if you are not certain an established rendering exists, keep the original.
 
 Respond with ONLY a JSON object, no markdown, no commentary:
