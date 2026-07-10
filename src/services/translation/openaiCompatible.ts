@@ -15,6 +15,7 @@ Rules:
 - Preserve meaning, tone, inline formatting and placeholders.
 - Proper names — podcasts, YouTube channels, products, programs, organizations, people, book/movie/song titles: if the name has a well-known established {TO} rendering, use it (e.g. "the UN" → 联合国, "Elon Musk" → 埃隆·马斯克, "Radio Davos" → 《达沃斯电台》). Otherwise copy the name verbatim in the original language. NEVER invent a new transliteration — if you are not certain an established rendering exists, keep the original.
   Sports figures follow the same rule and their established renderings are often NOT literal transliterations: "Kawhi Leonard" → 科怀·伦纳德, "Adam Silver" → 亚当·萧华 (never a literal rendering of "Silver").
+  Keeping a name applies to the NAME ONLY — always translate the entire rest of the sentence into the target language; never return a sentence untranslated.
   Example: "Welcome to Radio Davos, the podcast from the World Economic Forum" → "欢迎收听世界经济论坛的播客《达沃斯电台》"; but an obscure show "Tiny Desk Tapes" stays "Tiny Desk Tapes".
 - Do not add explanations.
 - Respond with ONLY a JSON object: {"translations": ["...", ...]} with exactly one item per input, same order.`;
@@ -70,6 +71,7 @@ export function buildTranslationSystem(
     if (context.domain === 'sports.nba' || context.domain === 'sports') {
       system += `\nThis is NBA/sports content: for player and team names in the glossary above, the glossary rendering is MANDATORY. NEVER invent your own Chinese transliteration for an NBA player or team name.`;
     }
+    system += `\nThe glossary above ONLY fixes how those names are rendered. You must still translate every sentence FULLY into ${toName} — never output the source sentence unchanged or with only the names swapped.`;
   }
   if (candidates && candidates.length > 0) {
     system += `\nDetected proper nouns in this batch: ${JSON.stringify(candidates)}. Add to your JSON response an "entities" object mapping each of these names (verbatim source) to the exact rendering you used in the translation: {"translations":[...], "entities":{"Name":"rendering"}}.`;

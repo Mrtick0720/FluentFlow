@@ -94,6 +94,34 @@ export class EntityMemory {
   }
 }
 
+/**
+ * Detect a model that echoed the source untranslated (or with only the known
+ * entity renderings swapped in). Such an output must never be entity-stamped
+ * or cached: stamping renderings into an untranslated sentence produces
+ * corrupted half-translations like "科怀·伦纳德 trade to 猛龙 put on hold".
+ * Scoped to texts that contain a known entity and have meaningful sentence
+ * content beyond the names — a line that IS just a name (score lines, "Kawhi
+ * Leonard") legitimately survives translation looking like the source.
+ */
+export function isUntranslatedEcho(
+  source: string,
+  output: string,
+  known: EntityMap | undefined,
+): boolean {
+  const src = source.trim();
+  const out = output.trim();
+  if (!src || !out) return false;
+  const names = Object.keys(known ?? {}).filter((n) => src.includes(n));
+  if (names.length === 0) return false;
+  if (out !== src) {
+    const stamped = applyEntityConsistency([src], [src], known)[0]!.trim();
+    if (out !== stamped) return false;
+  }
+  let residue = src;
+  for (const name of names) residue = residue.split(name).join(' ');
+  return (residue.match(/[A-Za-z]/g)?.length ?? 0) >= 8;
+}
+
 /** Latin-boundary-aware, CJK-particle-aware exact replacement. Skips matches
  * glued to a name particle (·/-) or embedded in a longer Latin word, so a
  * partial rendering is never replaced inside a longer full name. */

@@ -6,7 +6,12 @@ import type { LanguageCode, TranslationProviderId } from '@/types/models';
 import { batchBy } from '@/utils/async';
 import { fnv1a64 } from '@/utils/hash';
 import { builtinEntityMap, builtinVariants } from './builtinGlossary';
-import { applyEntityConsistency, type EntityMap, type TranslationContext } from './entityMemory';
+import {
+  applyEntityConsistency,
+  isUntranslatedEcho,
+  type EntityMap,
+  type TranslationContext,
+} from './entityMemory';
 import { TranslationError } from './provider';
 import { qualityTranslate, type Glossary, type QualitySegment } from './quality';
 import type { ProviderRegistry } from './registry';
@@ -41,6 +46,17 @@ function entityKeyPart(text: string, entities: EntityMap | undefined): string {
     .sort(([a], [b]) => (a < b ? -1 : 1))
     .map(([src, tgt]) => `${src}=${tgt}`);
   return relevant.length > 0 ? `|ent:${relevant.join(',')}` : '';
+}
+
+/** Cache key for one text under the given entity renderings (exported for tests). */
+export function translationCacheKey(
+  selection: string,
+  from: string,
+  to: string,
+  text: string,
+  entities?: EntityMap,
+): string {
+  return fnv1a64(`${selection}|${from}|${to}${entityKeyPart(text, entities)}|${text}`);
 }
 
 /** Resolve a selection to the registry provider id and its endpoint config. */
@@ -92,10 +108,12 @@ export class TranslationService {
 
     for (let i = 0; i < req.texts.length; i++) {
       const text = req.texts[i]!;
-      const key = fnv1a64(`${selection}|${req.from}|${req.to}${entityKeyPart(text, known)}|${text}`);
+      const key = translationCacheKey(selection, req.from, req.to, text, known);
       if (cacheEnabled && !req.refresh) {
         const hit = await cacheGet<string>('translation', key);
-        if (hit !== undefined) {
+        // Ignore entries poisoned by a pre-0.5.2 echo (the source sentence
+        // with only the entity renderings swapped in) — retranslate instead.
+        if (hit !== undefined && !isUntranslatedEcho(text, hit, known)) {
           results[i] = hit;
           continue;
         }
@@ -141,6 +159,22 @@ export class TranslationService {
           );
           if (translated.every((v) => !v)) throw err;
         }
+        // A model that echoed the source untranslated must be caught BEFORE
+        // entity stamping — stamping renderings into an untranslated sentence
+        // corrupts it (and the corruption would be cached). Retry echoed lines
+        // once with the plain prompt (no entity block); still echoed → drop
+        // the line rather than emit a half-translation.
+        await Promise.all(
+          texts.map(async (t, i) => {
+            if (!isUntranslatedEcho(t, translated[i] ?? '', known)) return;
+            try {
+              const [redo] = await provider.translate({ texts: [t], from: req.from, to: req.to }, config);
+              translated[i] = redo && !isUntranslatedEcho(t, redo, known) ? redo : '';
+            } catch {
+              translated[i] = '';
+            }
+          }),
+        );
         // Pin known renderings before caching so the cache only ever holds
         // consistent text; collect new renderings for the caller's page memory.
         translated = applyEntityConsistency(texts, translated, known, reported, variants);

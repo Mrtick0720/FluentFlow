@@ -104,6 +104,7 @@ export async function smartGroupTranslate(
   }
   if (context?.entities && Object.keys(context.entities).length > 0) {
     system += `\nKNOWN ENTITY TRANSLATIONS already established for this video — reuse each one EXACTLY wherever the name appears; never switch to an alternative rendering:\n${JSON.stringify(context.entities)}`;
+    system += `\nThe glossary only fixes name renderings — still translate every sentence fully into ${to}.`;
   }
   const res = await fetch(`${baseUrl}/chat/completions`, {
     method: 'POST',
