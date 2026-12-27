@@ -21,6 +21,7 @@ import { fetchModelIds } from '@/services/ai/models';
 import { createDefaultRegistry } from '@/services/translation/registry';
 import { riskStats } from '@/services/translation/riskStats';
 import { TranslationService, resolveProvider } from '@/services/translation/service';
+import { KoilingoService } from '@/services/koilingo/service';
 import { smartGroupTranslate } from '@/services/subtitle/smart';
 import {
   AI_STREAM_PORT,
@@ -31,6 +32,7 @@ import {
 import { MessageRouter, toAppError } from './router';
 
 const microsoftSpeech = new MicrosoftSpeechService();
+const koilingo = new KoilingoService();
 const translationService = new TranslationService(createDefaultRegistry());
 
 // Phase-1 risk observability: local-only counters, inspectable from the
@@ -121,6 +123,11 @@ const router = new MessageRouter()
   .on('translation.translateQuality', (req, sender) => translationRequests.run(sender, req.requestId, signal => translationService.translateQuality({...req, signal})))
   .on('speech.play', ({text,lang}) => microsoftSpeech.play(text,lang))
   .on('speech.stop', () => microsoftSpeech.stop())
+  .on('koilingo.record', async (lookup) => { await koilingo.record(lookup); return null; })
+  .on('koilingo.status', () => koilingo.status())
+  .on('koilingo.login', ({email,password}) => koilingo.login(email,password))
+  .on('koilingo.logout', () => koilingo.logout())
+  .on('koilingo.setEnabled', ({enabled}) => koilingo.setEnabled(enabled))
   .on('dictionary.lookup', ({ word, context }) => dictionaryService.lookup(word, context))
   .on('dictionary.enrich', ({ word }) => dictionaryService.enrich(word))
   .on('vocabulary.add', (req) => vocabulary.add(req))
@@ -309,3 +316,4 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
 
 /** Opportunistic cache hygiene at service-worker startup. */
 void cacheSweep().catch(() => {});
+void koilingo.resume().catch(() => {});

@@ -1,5 +1,5 @@
 import type { RequestType } from '@/shared/messages';
-const privileged = new Set<RequestType>(['vocabulary.remove','vocabulary.update','vocabulary.import','vocabulary.review','sentences.remove','sentences.update','conversations.save','conversations.remove','cache.clear','models.list','permissions.requestOrigin']);
+const privileged = new Set<RequestType>(['vocabulary.remove','vocabulary.update','vocabulary.import','vocabulary.review','sentences.remove','sentences.update','conversations.save','conversations.remove','cache.clear','models.list','permissions.requestOrigin','koilingo.status','koilingo.login','koilingo.logout','koilingo.setEnabled']);
 function deny(): never { throw Object.assign(new Error('此操作仅允许在 FluentFlow 扩展页面执行'), {code:'permission_denied'}); }
 export function authorizeRequest(type: RequestType, payload: unknown, sender: chrome.runtime.MessageSender): void {
   let own = false;

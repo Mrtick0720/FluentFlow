@@ -21,6 +21,12 @@ import type { Glossary, QualitySegment } from '@/services/translation/quality';
  * background router's handler map.
  */
 export interface RequestMap {
+  /** Record an English lookup in the user's Koilingo account (no-op when off or signed out). */
+  'koilingo.record': {req:import('@/shared/koilingo').KoilingoLookup;res:null};
+  'koilingo.status': {req:null;res:import('@/shared/koilingo').KoilingoStatus};
+  'koilingo.login': {req:{email:string;password:string};res:import('@/shared/koilingo').KoilingoStatus};
+  'koilingo.logout': {req:null;res:import('@/shared/koilingo').KoilingoStatus};
+  'koilingo.setEnabled': {req:{enabled:boolean};res:import('@/shared/koilingo').KoilingoStatus};
   'speech.play': {req:{text:string;lang:import('@/services/speech/service').SpeechLanguage};res:{engine:'microsoft'|'cancelled'}};
   'speech.stop': {req:null;res:null};
   'backup.preview': {req:{raw:string};res:import('@/services/storage/backup').BackupSummary & {token:string}};

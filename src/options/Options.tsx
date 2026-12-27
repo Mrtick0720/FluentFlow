@@ -1,4 +1,5 @@
 import {ReadingOptions} from './ReadingOptions';
+import { KoilingoOptions } from './KoilingoOptions';
 import { useEffect, useRef, useState } from 'react';
 import { Button, Field, Section, SegmentedControl, Select, Switch, TextInput } from '@/components/ui';
 import { useSettings, useTheme } from '@/hooks/useSettings';
@@ -218,6 +219,8 @@ export function Options() {
         </div>
       </Section>
 
+      <KoilingoOptions />
+
       <Section title="翻译引擎密钥">
         <Field label="DeepL API Key" hint="Free 计划的 key 以 :fx 结尾，自动使用 api-free 主机">
           <SecretInput
@@ -395,7 +398,7 @@ export function Options() {
       <Section title="隐私">
         <p className="text-sm text-slate-500 dark:text-slate-400">
           FluentFlow 默认<b>不上传</b>浏览历史、URL、页面标题、字幕内容，不含任何统计分析。只有你主动翻译/查询的文本会发送给所选翻译或
-          AI 服务方。所有学习数据（生词本、句子本、统计、缓存）仅存储在本机。
+          AI 服务方。学习数据（生词本、句子本、统计、缓存）存储在本机；登录 Koilingo 并打开自动记录后，查过的英文和中文意思会另存一份到你的 Koilingo 账户。
         </p>
         <Switch
           checked={settings.privacy.cloudSync}

@@ -1,6 +1,6 @@
 import { isChineseLookup } from '@/shared/chinese';
 import {detectQuickLanguage, defaultQuickTarget} from '@/shared/quickLanguage';
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type {
   CSSProperties,
   PointerEvent as ReactPointerEvent,
@@ -24,6 +24,7 @@ import {
 import { COMMON_LANGUAGES } from '@/shared/constants';
 import { pronunciationTarget } from '@/shared/pronunciation';
 import type { Pronunciation, PronunciationAccent } from '@/types/models';
+import type { KoilingoLookup } from '@/shared/koilingo';
 import { uiStore, type AnchorRect, type UIState } from './store';
 import { ANCHOR_GAP, computePopupPlacement } from './popupLayout';
 import { getSubtitleOverlayGeometry } from './subtitleLayout';
@@ -67,6 +68,7 @@ export interface UIActions {
   aiQualityTranslate(): void;
   translateReplace(): void;
   closeQuickTranslate(): void;
+  recordLookup(lookup: KoilingoLookup): void;
   translateText(text: string, from: string, to: string): Promise<string>;
   lookupPronunciation(word: string): Promise<Pronunciation[]>;
   playPronunciation(text: string, accent: PronunciationAccent, audioUrl?: string): void;
@@ -453,10 +455,19 @@ function QuickTranslate({ actions, label }: { actions: UIActions; label: string 
   const [output, setOutput] = useState('');
   const [loading, setLoading] = useState(false);
   const reqId = useRef(0);
+  // The finished translation on screen; recorded when the user copies it or
+  // closes the window, so half-typed text is never kept.
+  const finished = useRef<KoilingoLookup | null>(null);
+  const recordFinished = useCallback(() => {
+    if (finished.current) actions.recordLookup(finished.current);
+    finished.current = null;
+  }, [actions]);
+  useEffect(() => recordFinished, [recordFinished]);
 
   useEffect(() => {
     const id = ++reqId.current;
     const text = input.trim();
+    finished.current = null;
     if (!text) {
       setLoading(false);
       setOutput('');
@@ -466,7 +477,10 @@ function QuickTranslate({ actions, label }: { actions: UIActions; label: string 
     const timer = setTimeout(async () => {
       try {
         const result = await actions.translateText(text, source, to);
-        if (id === reqId.current) setOutput(result);
+        if (id === reqId.current) {
+          setOutput(result);
+          finished.current = { text, translation: result, from: source, to };
+        }
       } catch (e) {
         if (id === reqId.current) setOutput(`翻译失败：${e instanceof Error ? e.message : String(e)}`);
       } finally {
@@ -512,6 +526,7 @@ function QuickTranslate({ actions, label }: { actions: UIActions; label: string 
     try {
       await copyText(output);
       setCopyState('copied');
+      recordFinished();
     } catch {
       setCopyState('failed');
     }

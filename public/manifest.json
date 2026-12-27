@@ -68,6 +68,7 @@
     "https://api.cognitive.microsofttranslator.com/*",
     "https://api.anthropic.com/*",
     "https://api.dictionaryapi.dev/*",
+    "https://koilingo.vercel.app/*",
     "http://127.0.0.1:19189/*"
   ],
   "optional_host_permissions": [

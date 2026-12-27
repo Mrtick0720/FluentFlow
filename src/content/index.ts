@@ -1,5 +1,6 @@
 import { isAssistantConfigured } from '@/shared/assistantConfig';
 import { dictionaryGloss } from '@/shared/dictionaryEntry';
+import type { KoilingoLookup } from '@/shared/koilingo';
 import { isChineseLookup, wordSpeechLanguage, wordSpeechText } from '@/shared/chinese';
 import {HoverTranslator} from './hoverTranslator';
 import { copyText } from './copyText';
@@ -671,6 +672,11 @@ async function main() {
 
   /* ---------- word & sentence cards ---------- */
 
+  /** Fire and forget: recording must never get in the way of a lookup. */
+  function recordLookup(lookup: KoilingoLookup) {
+    void sendRequest('koilingo.record', lookup).catch(() => {});
+  }
+
   async function openWordCard(
     word: string,
     context: string | undefined,
@@ -686,6 +692,8 @@ async function main() {
     });
     try {
       const entry = await sendRequest('dictionary.lookup', { word, context });
+      // A character-by-character breakdown is not a translation of the word.
+      if (!entry.characterBreakdown) recordLookup({ text: word, translation: dictionaryGloss(entry), context });
       // Show the base entry (word, IPA, translated definitions) immediately;
       // the AI enrichment (CEFR + collocations) streams in without blocking.
       uiStore.set((prev) =>
@@ -752,6 +760,7 @@ async function main() {
         from: settings.sourceLanguage,
         to: settings.targetLanguage,
       });
+      recordLookup({ text, translation: translations[0] ?? '', to: settings.targetLanguage });
       uiStore.set((prev) =>
         prev.sentenceCard?.text === text
           ? {
@@ -1035,6 +1044,7 @@ async function main() {
       uiStore.set({ quickTranslateOpen: !uiStore.get().quickTranslateOpen, playerMenu: null });
     },
     closeQuickTranslate: () => uiStore.set({ quickTranslateOpen: false }),
+    recordLookup,
     lookupPronunciation: async (word) => {
       const entry = await sendRequest('dictionary.lookup', { word });
       if (entry.pronunciations?.length) return entry.pronunciations;
