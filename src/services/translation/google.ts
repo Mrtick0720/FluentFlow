@@ -1,3 +1,5 @@
+import {hasInline,translateWholeInline} from './inlineProtocol';
+import { translationFetch } from './http';
 import { mapWithConcurrency } from '@/utils/async';
 import {
   expectOk,
@@ -18,7 +20,8 @@ export class GoogleProvider implements TranslationProvider {
   readonly displayName = 'Google Translate';
   readonly requiresKey = false;
 
-  async translate({ texts, from, to }: TranslateParams, _config = {}): Promise<string[]> {
+  async translate({ texts, from, to, signal }: TranslateParams, config: import('@/shared/settings').ProviderSettings = {}): Promise<string[]> {
+    if (texts.some(hasInline)) return mapWithConcurrency(texts, 4, text => hasInline(text) ? translateWholeInline(text, async run => (await this.translate({texts:[run],from,to,signal},config))[0]!) : this.translate({texts:[text],from,to,signal},config).then(result=>result[0]!));
     return mapWithConcurrency(texts, 4, async (text) => {
       const url = new URL(ENDPOINT);
       url.searchParams.set('client', 'gtx');
@@ -29,7 +32,7 @@ export class GoogleProvider implements TranslationProvider {
 
       let res: Response;
       try {
-        res = await fetch(url);
+        res = await translationFetch(url, {}, { key: 'google', limit: config.concurrency ?? 4, timeoutMs: 20000, signal });
       } catch (e) {
         throw networkError('google', e);
       }

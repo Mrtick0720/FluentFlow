@@ -1,3 +1,5 @@
+import { isChineseLookup } from '@/shared/chinese';
+import {detectQuickLanguage, defaultQuickTarget} from '@/shared/quickLanguage';
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type {
   CSSProperties,
@@ -5,6 +7,7 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { createPortal } from 'react-dom';
+import { copyText } from '../copyText';
 import {
   PanelRightOpen,
   SkipBack,
@@ -19,6 +22,8 @@ import {
   Check,
 } from 'lucide-react';
 import { COMMON_LANGUAGES } from '@/shared/constants';
+import { pronunciationTarget } from '@/shared/pronunciation';
+import type { Pronunciation, PronunciationAccent } from '@/types/models';
 import { uiStore, type AnchorRect, type UIState } from './store';
 import { ANCHOR_GAP, computePopupPlacement } from './popupLayout';
 import { getSubtitleOverlayGeometry } from './subtitleLayout';
@@ -29,6 +34,9 @@ export interface UIActions {
   toolbarExplain(): void;
   toolbarSave(): void;
   toolbarLookup(): void;
+  toolbarSpeak(): void;
+  toolbarCopy(): void;
+  toolbarClose(): void;
   closeWordCard(): void;
   saveWord(): void;
   playWord(): void;
@@ -60,6 +68,8 @@ export interface UIActions {
   translateReplace(): void;
   closeQuickTranslate(): void;
   translateText(text: string, from: string, to: string): Promise<string>;
+  lookupPronunciation(word: string): Promise<Pronunciation[]>;
+  playPronunciation(text: string, accent: PronunciationAccent, audioUrl?: string): void;
   saveFabPos(pos: { left: number; top: number }): void;
 }
 
@@ -170,7 +180,7 @@ export function App({ actions }: { actions: UIActions }) {
   const ui = useUI();
   return (
     <div className="lf-layer" aria-live="polite">
-      {ui.toolbar && <SelectionToolbar ui={ui} actions={actions} />}
+      {ui.toolbar && <SelectionToolbar key={`${ui.toolbar.text}|${ui.toolbar.x}|${ui.toolbar.y}`} ui={ui} actions={actions} />}
       {ui.wordCard && <WordCard key={`${ui.wordCard.x},${ui.wordCard.y}`} ui={ui} actions={actions} />}
       {ui.sentenceCard && (
         <SentenceCard key={`${ui.sentenceCard.x},${ui.sentenceCard.y}`} ui={ui} actions={actions} />
@@ -236,37 +246,25 @@ function SubtitleDebugPanel({ info }: { info: NonNullable<UIState['subtitleDebug
 
 function SelectionToolbar({ ui, actions }: { ui: UIState; actions: UIActions }) {
   const t = ui.toolbar!;
-  const text = t.text;
-  const isWord = /^[A-Za-z][A-Za-z'-]*$/.test(text.trim());
-  // Prefer below the selection so we don't collide with the site's own
-  // (usually-above) selection menu; flip/clamp like the cards otherwise.
+  const [expanded, setExpanded] = useState(false);
+  const isWord = isChineseLookup(t.text) || /^[A-Za-z][A-Za-z'-]*$/.test(t.text.trim());
   const place = usePopupPlacement(t.anchor ?? pointAnchor(t.x, t.y), {
-    prefer: 'below',
-    width: 240,
+    prefer: 'below', width: expanded ? 156 : 34,
   });
   return (
-    <div
-      ref={place.ref}
-      className="lf-toolbar"
-      style={place.style}
-      role="toolbar"
-      aria-label="FluentFlow selection actions"
-    >
-      <button className="lf-btn" onClick={actions.toolbarTranslate}>
-        翻译
-      </button>
-      {isWord && (
-        <button className="lf-btn" onClick={actions.toolbarLookup}>
-          查词
-        </button>
-      )}
-      <button className="lf-btn" onClick={actions.toolbarExplain} disabled={!ui.aiAvailable}
-        title={ui.aiAvailable ? undefined : '需要在设置中配置 AI'}>
-        讲解
-      </button>
-      <button className="lf-btn" onClick={actions.toolbarSave}>
-        收藏
-      </button>
+    <div ref={place.ref} className={expanded ? 'lf-toolbar lf-selection-menu' : 'lf-selection-trigger'}
+      style={place.style} onMouseDown={event => event.preventDefault()}
+      role={expanded ? 'toolbar' : undefined} aria-label={expanded ? 'FluentFlow selection actions' : undefined}>
+      {!expanded ? <button className="lf-selection-icon" aria-label="打开划词菜单" title="查词与翻译"
+        aria-expanded={false} onClick={() => setExpanded(true)}>译</button> : <>
+        {isWord && <button className="lf-btn" onClick={actions.toolbarLookup}>查字词</button>}
+        <button className="lf-btn" onClick={actions.toolbarTranslate}>翻译选中文本</button>
+        <button className="lf-btn" onClick={actions.toolbarSpeak}>朗读</button>
+        <button className="lf-btn" onClick={actions.toolbarCopy}>复制</button>
+        <button className="lf-btn" onClick={actions.toolbarSave}>收藏</button>
+        {ui.aiAvailable && <button className="lf-btn" onClick={actions.toolbarExplain}>AI 讲解</button>}
+        <button className="lf-btn lf-muted" onClick={actions.toolbarClose}>关闭</button>
+      </>}
     </div>
   );
 }
@@ -280,7 +278,7 @@ function WordCard({ ui, actions }: { ui: UIState; actions: UIActions }) {
   return (
     <div
       ref={place.ref}
-      className="lf-card"
+      className="lf-card lf-word-card"
       style={place.style}
       onPointerDown={place.onPointerDown}
       role="dialog"
@@ -291,6 +289,7 @@ function WordCard({ ui, actions }: { ui: UIState; actions: UIActions }) {
       </button>
       <div>
         <span className="lf-word">{card.word}</span>
+        {card.entry?.pinyin && <span className="lf-ipa" aria-label="拼音">{card.entry.pinyin}</span>}
         {card.entry?.ipa && <span className="lf-ipa">{card.entry.ipa}</span>}
         {card.entry?.cefr && <span className="lf-cefr">{card.entry.cefr}</span>}
       </div>
@@ -303,7 +302,7 @@ function WordCard({ ui, actions }: { ui: UIState; actions: UIActions }) {
       {card.entry?.senses.map((sense, i) => (
         <div className="lf-sense" key={i}>
           {sense.partOfSpeech && <span className="lf-pos">{sense.partOfSpeech}</span>}
-          <span>{sense.meaningTranslation ?? sense.meaning}</span>
+          <span style={{ whiteSpace: 'pre-line' }}>{sense.meaningTranslation ?? sense.meaning}</span>
           {sense.meaningTranslation && sense.meaning !== card.word && (
             <div className="lf-muted">{sense.meaning}</div>
           )}
@@ -313,6 +312,21 @@ function WordCard({ ui, actions }: { ui: UIState; actions: UIActions }) {
           )}
         </div>
       ))}
+      {card.entry?.details && card.entry.details !== card.entry.senses[0]?.meaning && (
+        <details className="lf-dictionary-details"><summary>展开详细释义</summary>
+          <div style={{ whiteSpace: 'pre-line', marginTop: 8 }}>{card.entry.details}</div>
+        </details>
+      )}
+      {card.entry?.examples && card.entry.examples.length > 0 && (
+        <div style={{ marginTop: 10 }}>
+          <div className="lf-muted">例句</div>
+          <ol style={{ margin: '4px 0', paddingLeft: 22 }}>
+            {card.entry.examples.map((example, i) => <li key={i} className="lf-sense-example">{example}</li>)}
+          </ol>
+        </div>
+      )}
+      {card.entry?.source && <div className="lf-muted" style={{ marginTop: 8 }}>{card.entry.source}</div>}
+      {card.entry?.notice && <div className="lf-muted" style={{ marginTop: 8 }}>{card.entry.notice}</div>}
       {card.entry?.collocations && card.entry.collocations.length > 0 && (
         <div className="lf-muted" style={{ marginTop: 6 }}>
           常见搭配：{card.entry.collocations.join(' · ')}
@@ -330,27 +344,27 @@ function WordCard({ ui, actions }: { ui: UIState; actions: UIActions }) {
       )}
       <div className="lf-row" style={{ marginTop: 10 }}>
         <button className="lf-btn" onClick={actions.playWord} aria-label="播放发音">
-          🔊 发音
+          {card.context && card.entry?.language === 'zh' ? '🔊 读原句' : '🔊 发音'}
         </button>
         <button className="lf-btn-primary lf-btn" onClick={actions.saveWord} disabled={card.saved}>
           {card.saved ? '已保存' : '＋ 生词本'}
         </button>
-        <button
+        {!card.entry?.language && <button
           className="lf-btn"
           onClick={() => actions.wordAI('explain')}
           disabled={!ui.aiAvailable || card.aiLoading}
           title={ui.aiAvailable ? undefined : '需要在设置中配置 AI'}
         >
           ✨ AI 讲解
-        </button>
-        <button
+        </button>}
+        {!card.entry?.language && <button
           className="lf-btn"
           onClick={() => actions.wordAI('examples')}
           disabled={!ui.aiAvailable || card.aiLoading}
           title={ui.aiAvailable ? undefined : '需要在设置中配置 AI'}
         >
           例句
-        </button>
+        </button>}
       </div>
       {card.aiLoading && (
         <div className="lf-row" style={{ marginTop: 8 }}>
@@ -431,23 +445,27 @@ const QT_SOURCE = [{ code: 'auto', label: '自动检测' }, ...COMMON_LANGUAGES]
 /** Quick-translate scratchpad: type on the left, see the translation on the right. */
 function QuickTranslate({ actions, label }: { actions: UIActions; label: string }) {
   const [from, setFrom] = useState('auto');
-  const [to, setTo] = useState('zh-CN');
+  const [targetOverride, setTo] = useState<string | null>(null);
   const [input, setInput] = useState('');
+  const detected = detectQuickLanguage(input);
+  const source = from === 'auto' ? detected : from;
+  const to = targetOverride ?? defaultQuickTarget(source);
   const [output, setOutput] = useState('');
   const [loading, setLoading] = useState(false);
   const reqId = useRef(0);
 
   useEffect(() => {
+    const id = ++reqId.current;
     const text = input.trim();
     if (!text) {
+      setLoading(false);
       setOutput('');
       return;
     }
-    const id = ++reqId.current;
     setLoading(true);
     const timer = setTimeout(async () => {
       try {
-        const result = await actions.translateText(text, from, to);
+        const result = await actions.translateText(text, source, to);
         if (id === reqId.current) setOutput(result);
       } catch (e) {
         if (id === reqId.current) setOutput(`翻译失败：${e instanceof Error ? e.message : String(e)}`);
@@ -455,17 +473,36 @@ function QuickTranslate({ actions, label }: { actions: UIActions; label: string 
         if (id === reqId.current) setLoading(false);
       }
     }, 400);
-    return () => clearTimeout(timer);
-  }, [input, from, to, actions]);
+    return () => { clearTimeout(timer); if (reqId.current === id) ++reqId.current; };
+  }, [input, source, to, actions]);
 
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   const rootRef = useRef<HTMLDivElement>(null);
+  const returnFocus = useRef(document.activeElement as HTMLElement | null);
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const keydown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault(); event.stopPropagation(); actions.closeQuickTranslate(); return;
+      }
+      if (event.key !== 'Tab') return;
+      const controls = [...root.querySelectorAll<HTMLElement>('button:not(:disabled),select,textarea,input,[tabindex="0"]')].filter(el => el.getClientRects().length > 0);
+      if (!controls.length) return;
+      const active = (root.getRootNode() as ShadowRoot).activeElement;
+      const first = controls[0]!; const last = controls[controls.length - 1]!;
+      if (event.shiftKey && active === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && active === last) { event.preventDefault(); first.focus(); }
+    };
+    root.addEventListener('keydown', keydown);
+    return () => { root.removeEventListener('keydown', keydown); if (returnFocus.current?.isConnected) returnFocus.current.focus(); };
+  }, [actions]);
   const dragRef = useRef<{ sx: number; sy: number; ox: number; oy: number } | null>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
   const swap = () => {
     setFrom(to);
-    setTo(from === 'auto' ? 'en' : from);
+    setTo(source === 'auto' ? defaultQuickTarget(to) : source);
     setInput(output);
     setOutput(input);
   };
@@ -473,12 +510,12 @@ function QuickTranslate({ actions, label }: { actions: UIActions; label: string 
   const copy = async () => {
     if (!output) return;
     try {
-      await navigator.clipboard.writeText(output);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1200);
+      await copyText(output);
+      setCopyState('copied');
     } catch {
-      /* clipboard blocked */
+      setCopyState('failed');
     }
+    setTimeout(() => setCopyState('idle'), 1200);
   };
 
   // Drag from any non-interactive chrome (not the inputs/selects/buttons).
@@ -520,6 +557,7 @@ function QuickTranslate({ actions, label }: { actions: UIActions; label: string 
         onPointerDown={onPointerDown}
         role="dialog"
         aria-label="快捷翻译"
+        aria-modal="true"
       >
         <div className="lf-qt-main">
           <div className="lf-qt-cols">
@@ -527,33 +565,39 @@ function QuickTranslate({ actions, label }: { actions: UIActions; label: string 
               <select
                 className="lf-qt-lang"
                 value={from}
-                onChange={(e) => setFrom(e.target.value)}
+                onChange={(e) => { setFrom(e.target.value); setTo(null); }}
                 aria-label="输入语言"
               >
                 {QT_SOURCE.map((l) => (
                   <option key={l.code} value={l.code}>
-                    {l.label}
+                    {l.code === 'auto' && detected !== 'auto' && input.trim() ? `自动检测（${COMMON_LANGUAGES.find(lang => lang.code === detected)?.label ?? detected}）` : l.label}
                   </option>
                 ))}
               </select>
-              <textarea
-                className="lf-qt-input"
-                value={input}
-                onChange={(e) => setInput(e.target.value)}
-                placeholder="输入或粘贴要翻译的文本…"
-                autoFocus
-              />
-              <div className="lf-qt-incount">
-                <span>{input.length} 字</span>
-                {input && (
+              <div className="lf-qt-body">
+                <textarea
+                  className="lf-qt-input"
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  placeholder="输入或粘贴要翻译的文本…"
+                  autoFocus
+                />
+              </div>
+              <PronunciationBar text={input} from={source} actions={actions} />
+              <div className="lf-qt-actionrow">
+                <span className="lf-qt-count">{input.length} 字</span>
+                {input ? (
                   <button
-                    className="lf-qt-iconbtn lf-qt-iconbtn-sm"
+                    type="button"
+                    className="lf-qt-corner-action"
                     onClick={() => setInput('')}
                     title="清空"
                     aria-label="清空"
                   >
                     <ClearIcon />
                   </button>
+                ) : (
+                  <span className="lf-qt-corner-spacer" />
                 )}
               </div>
             </div>
@@ -571,8 +615,23 @@ function QuickTranslate({ actions, label }: { actions: UIActions; label: string 
                   </option>
                 ))}
               </select>
-              <div className="lf-qt-output">
-                {loading ? <span className="lf-muted">翻译中…</span> : output}
+              <div className="lf-qt-body">
+                <div className="lf-qt-output">
+                  {loading ? <span className="lf-muted">翻译中…</span> : output}
+                </div>
+              </div>
+              <div className="lf-qt-actionrow">
+                <span className="lf-qt-corner-spacer" />
+                <button
+                  type="button"
+                  className="lf-qt-corner-action"
+                  onClick={copy}
+                  disabled={!output}
+                  title="复制译文"
+                  aria-label="复制译文"
+                >
+                  {copyState === 'copied' ? '✓' : copyState === 'failed' ? '失败' : <CopyIcon />}
+                </button>
               </div>
             </div>
           </div>
@@ -583,25 +642,104 @@ function QuickTranslate({ actions, label }: { actions: UIActions; label: string 
         </div>
         <div className="lf-qt-footer">
           <span className="lf-muted lf-qt-model">{label || 'FluentFlow'} · 快捷翻译</span>
-          <div className="lf-qt-actions">
-            <button
-              className="lf-qt-iconbtn"
-              onClick={copy}
-              disabled={!output}
-              title="复制译文"
-              aria-label="复制译文"
-            >
-              {copied ? '✓' : <CopyIcon />}
-            </button>
-            <button className="lf-btn" onClick={actions.closeQuickTranslate}>
-              关闭
-            </button>
-          </div>
+          <button
+            type="button"
+            className="lf-qt-close-icon"
+            onClick={actions.closeQuickTranslate}
+            title="关闭"
+            aria-label="关闭"
+          >
+            <ClearIcon />
+          </button>
         </div>
       </div>
     </>
   );
 }
+
+const ACCENT_LABEL: Record<'uk' | 'us', string> = { uk: '英', us: '美' };
+
+/**
+ * 读音 row under the quick-translate input (English only for now). A single
+ * word gets 英 / 美 chips with dictionary IPA + real recordings; a phrase or
+ * sentence gets one 朗读 button. Chips render before the lookup returns —
+ * playback falls back to the accent's TTS voice, so they work offline too.
+ */
+function PronunciationBar({ text, from, actions }: { text: string; from: string; actions: UIActions }) {
+  const target = pronunciationTarget(text, from);
+  const word = target?.kind === 'word' ? target.text : '';
+  const [found, setFound] = useState<{ word: string; list: Pronunciation[] } | null>(null);
+
+  useEffect(() => {
+    if (!word) return;
+    let live = true;
+    const timer = setTimeout(() => {
+      actions
+        .lookupPronunciation(word)
+        .then((list) => live && setFound({ word, list }))
+        .catch(() => live && setFound({ word, list: [] }));
+    }, 400);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [word, actions]);
+
+  if (!target) return null;
+
+  if (target.kind === 'text') {
+    return (
+      <div className="lf-qt-pron">
+        <button
+          type="button"
+          className="lf-qt-pron-chip"
+          onClick={() => actions.playPronunciation(target.text, 'us')}
+          title="朗读（美式）"
+          aria-label="朗读原文"
+        >
+          <SpeakerIcon />
+          <span>朗读</span>
+        </button>
+      </div>
+    );
+  }
+
+  const list = found?.word === word ? found.list : [];
+  const loading = found?.word !== word;
+  const of = (accent: PronunciationAccent) => list.find((p) => p.accent === accent);
+  // An accent-less IPA (no UK/US data) is shown once, ahead of the chips.
+  const neutral = !of('uk') && !of('us') ? of('other') ?? of('au') : undefined;
+
+  return (
+    <div className="lf-qt-pron" aria-busy={loading}>
+      {neutral?.ipa && <span className="lf-qt-pron-ipa">{neutral.ipa}</span>}
+      {(['uk', 'us'] as const).map((accent) => {
+        const p = of(accent);
+        return (
+          <button
+            key={accent}
+            type="button"
+            className="lf-qt-pron-chip"
+            onClick={() => actions.playPronunciation(word, accent, p?.audioUrl ?? (accent === 'us' ? neutral?.audioUrl : undefined))}
+            title={`${accent === 'uk' ? '英式' : '美式'}发音${p?.audioUrl ? '（真人录音）' : ''}`}
+            aria-label={`${accent === 'uk' ? '英式' : '美式'}发音 ${p?.ipa ?? ''}`.trim()}
+          >
+            <span className="lf-qt-pron-accent">{ACCENT_LABEL[accent]}</span>
+            {p?.ipa && <span className="lf-qt-pron-ipa">{p.ipa}</span>}
+            <SpeakerIcon />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+const SpeakerIcon = () => (
+  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M11 5 6 9H3v6h3l5 4V5z" />
+    <path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" />
+  </svg>
+);
 
 const CopyIcon = () => (
   <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">

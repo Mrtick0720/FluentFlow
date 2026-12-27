@@ -1,4 +1,4 @@
-import { idb, STORES } from '@/services/storage/db';
+import { getDb, idb, STORES } from '@/services/storage/db';
 
 export type CacheScope = 'translation' | 'dictionary' | 'ai';
 
@@ -24,6 +24,7 @@ export async function cacheSet<T>(
   key: string,
   value: T,
   ttlMs: number,
+  signal?: AbortSignal,
 ): Promise<void> {
   const entry: CacheEntry<T> = {
     key: `${scope}:${key}`,
@@ -31,7 +32,18 @@ export async function cacheSet<T>(
     value,
     expiresAt: Date.now() + ttlMs,
   };
-  await idb.put(STORES.cache, entry);
+  signal?.throwIfAborted();
+  const db = await getDb();
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve,reject) => {
+    const tx = db.transaction(STORES.cache, 'readwrite');
+    const abort = () => { try { tx.abort(); } catch { /* already completed */ } };
+    const cleanup = () => signal?.removeEventListener('abort', abort);
+    tx.oncomplete = () => { cleanup(); resolve(); };
+    tx.onerror = tx.onabort = () => { cleanup(); reject(signal?.aborted ? signal.reason : tx.error ?? new Error('缓存写入失败')); };
+    signal?.addEventListener('abort', abort, {once:true});
+    try { tx.objectStore(STORES.cache).put(entry); } catch (error) { abort(); cleanup(); reject(error); }
+  });
 }
 
 export async function cacheClear(scope: CacheScope | 'all'): Promise<void> {

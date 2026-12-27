@@ -63,6 +63,7 @@ export class VocabularyRepository {
   }
 
   async update(item: Vocabulary): Promise<Vocabulary> {
+    item = {...item, updatedAt:Date.now()};
     await idb.put(STORES.vocabulary, item);
     return item;
   }
@@ -109,6 +110,7 @@ export class SentenceRepository {
   }
 
   async update(item: Sentence): Promise<Sentence> {
+    item = {...item, updatedAt:Date.now()};
     await idb.put(STORES.sentences, item);
     return item;
   }

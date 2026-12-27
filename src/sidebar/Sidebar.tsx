@@ -1,3 +1,4 @@
+import { isAssistantConfigured } from '@/shared/assistantConfig';
 import { useState } from 'react';
 import { useSettings, useTheme } from '@/hooks/useSettings';
 import { ChatView } from './ChatView';
@@ -39,7 +40,7 @@ export function Sidebar() {
         ))}
       </nav>
       <main className="min-h-0 flex-1">
-        {tab === 'chat' && <ChatView aiConfigured={(settings?.ai.kind ?? 'none') !== 'none'} />}
+        {tab === 'chat' && <ChatView aiConfigured={isAssistantConfigured(settings)} />}
         {tab === 'vocabulary' && <VocabularyView />}
         {tab === 'sentences' && <SentencesView />}
         {tab === 'stats' && <StatsView />}

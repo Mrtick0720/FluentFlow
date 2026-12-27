@@ -1,3 +1,4 @@
+import { resolveAssistantSettings, isAssistantConfigured } from '@/shared/assistantConfig';
 import { cacheGet, cacheSet } from '@/services/cache/ttlCache';
 import { getSettings } from '@/services/storage/settingsStore';
 import type { AISettings } from '@/shared/settings';
@@ -33,7 +34,7 @@ export function createAIProvider(ai: AISettings): AIProvider {
 export class AIService {
   async isConfigured(): Promise<boolean> {
     const settings = await getSettings();
-    return settings.ai.kind !== 'none';
+    return isAssistantConfigured(settings);
   }
 
   async complete(messages: AIMessage[], cacheKey?: string): Promise<string> {
@@ -42,7 +43,7 @@ export class AIService {
       const hit = await cacheGet<string>('ai', cacheKey);
       if (hit !== undefined) return hit;
     }
-    const provider = createAIProvider(settings.ai);
+    const provider = createAIProvider(resolveAssistantSettings(settings));
     const text = await provider.complete(messages);
     if (cacheKey && settings.cache.enabled) {
       await cacheSet('ai', cacheKey, text, settings.cache.ttlHours * 3600_000);
@@ -52,7 +53,7 @@ export class AIService {
 
   async stream(messages: AIMessage[], onChunk: (text: string) => void): Promise<void> {
     const settings = await getSettings();
-    const provider = createAIProvider(settings.ai);
+    const provider = createAIProvider(resolveAssistantSettings(settings));
     await provider.stream(messages, onChunk);
   }
 }

@@ -5,6 +5,7 @@ import type { EntityMap, TranslationContext } from './entityMemory';
 export type { EntityMap, TranslationContext } from './entityMemory';
 
 export interface TranslateParams {
+  signal?: AbortSignal;
   texts: string[];
   from: LanguageCode; // 'auto' allowed
   to: LanguageCode;
@@ -60,6 +61,7 @@ export async function expectOk(res: Response, provider: string): Promise<Respons
 }
 
 export function networkError(provider: string, cause: unknown): TranslationError {
+  if (cause instanceof Error && (cause.name === 'AbortError' || cause.name === 'TimeoutError')) throw cause;
   return new TranslationError(
     'network',
     `${provider}: network request failed (${cause instanceof Error ? cause.message : String(cause)})`,

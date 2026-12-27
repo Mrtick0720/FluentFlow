@@ -1,3 +1,4 @@
+import { authorizeRequest } from './permissions';
 import type { Envelope, RequestMap, RequestType, Response } from '@/shared/messages';
 import type { AppError } from '@/types/models';
 import { TranslationError } from '@/services/translation/provider';
@@ -28,7 +29,7 @@ export class MessageRouter {
         } satisfies Response<never>);
         return undefined;
       }
-      handler(envelope.payload, sender)
+      Promise.resolve().then(() => { authorizeRequest(envelope.type, envelope.payload, sender); return handler(envelope.payload, sender); })
         .then((data) => sendResponse({ ok: true, data } satisfies Response<unknown>))
         .catch((err: unknown) => {
           sendResponse({ ok: false, error: toAppError(err) } satisfies Response<never>);

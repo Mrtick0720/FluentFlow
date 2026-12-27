@@ -1,3 +1,14 @@
+import { isAssistantConfigured } from '@/shared/assistantConfig';
+import { dictionaryGloss } from '@/shared/dictionaryEntry';
+import { isChineseLookup, wordSpeechLanguage, wordSpeechText } from '@/shared/chinese';
+import {HoverTranslator} from './hoverTranslator';
+import { copyText } from './copyText';
+import {collectTranslatableBlocks} from '@/utils/dom';
+import {rulesFor,termsFor} from '@/shared/readingSettings';
+import {QualityRepairBudget} from '@/services/translation/repair';
+import {checkInvariants} from '@/services/translation/invariants';
+import {plainInline} from '@/services/translation/inlineProtocol';
+import { sendTranslation } from '@/shared/messages';
 import { createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import shadowCss from './ui/shadow.css?inline';
@@ -23,7 +34,7 @@ import { classifyDomain, type PageDomain } from '@/services/translation/domainCl
 import { EntityMemory, type TranslationContext } from '@/services/translation/entityMemory';
 import type { Glossary, QualitySegment } from '@/services/translation/quality';
 import { expandSegments, recomposeBlocks } from '@/services/translation/sentenceUnits';
-import type { DisplayMode } from '@/types/models';
+import type { DisplayMode, PronunciationAccent } from '@/types/models';
 import { extractPageText, sentenceAround } from '@/utils/dom';
 import { PageTranslator } from './pageTranslator';
 import { injectYouTubePlayerButton } from './youtubeButton';
@@ -53,7 +64,14 @@ async function main() {
   const host = document.createElement('div');
   host.id = 'lf-host';
   host.style.all = 'initial';
-  const shadow = host.attachShadow({ mode: 'closed' });
+  // Open, not closed: "type anywhere to focus the composer" pages (ChatGPT)
+  // decide whether you're already typing by looking at
+  // document.activeElement.shadowRoot.activeElement. A closed root reads as
+  // null there, so they treat our textarea as "not an input", steal focus on
+  // the first keydown (in capture phase, before stopPageHotkeys can run) and
+  // the text lands in their box. Closed mode never hid keystrokes anyway —
+  // page capture listeners see every key event before it reaches us.
+  const shadow = host.attachShadow({ mode: 'open' });
   const style = document.createElement('style');
   style.textContent = shadowCss;
   shadow.appendChild(style);
@@ -62,6 +80,20 @@ async function main() {
   document.documentElement.appendChild(host);
 
   const isOwnEvent = (e: Event) => e.composedPath().includes(host);
+
+  // Keys typed into our own fields must not reach page shortcuts: the page only
+  // sees the retargeted host, so e.g. YouTube treats Space/k/f/j as player
+  // hotkeys and preventDefaults Space — which also breaks IME candidate commit.
+  // Escape still bubbles so the page-level close handlers keep working.
+  // Listen on the shadow root itself so composedPath()[0] is the inner target.
+  const stopPageHotkeys = (e: Event) => {
+    if ((e as KeyboardEvent).key === 'Escape') return;
+    const target = e.composedPath()[0];
+    if (target instanceof HTMLElement && target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) {
+      e.stopPropagation();
+    }
+  };
+  for (const type of ['keydown', 'keypress', 'keyup'] as const) shadow.addEventListener(type, stopPageHotkeys);
 
   /* ---------- page translation ---------- */
 
@@ -76,7 +108,10 @@ async function main() {
 
   // Page-level entity consistency: one memory shared by page translation and
   // subtitles, so a name keeps a single rendering across all batches.
-  const entityMemory = new EntityMemory();
+  let entityMemory = new EntityMemory();
+  let pageGeneration = 0;
+  const recordRepair=(outcome:import('@/services/translation/repair').RepairOutcome)=>{void sendRequest('risk.validation',{outcome}).catch(()=>{});};
+  let repairBudget=new QualityRepairBudget(settings.qualityRepair.maxPerPage,recordRepair);
   let classifiedDomain: PageDomain | undefined;
   const pageDomainClass = (): PageDomain =>
     (classifiedDomain ??= classifyDomain({
@@ -95,7 +130,8 @@ async function main() {
   // Resolve an OpenAI-compatible endpoint for AI 精译 from the user's config.
   const aiTranslationProvider = (): ProviderSelection => {
     const p = settings.translationProvider;
-    if (p === 'openai' || p.startsWith('custom:')) return p;
+    if (p === 'anthropic' || p === 'openai' || p.startsWith('custom:')) return p;
+    if(settings.providers.anthropic?.apiKey)return 'anthropic';
     const first = settings.customEndpoints[0];
     return first ? (`custom:${first.id}` as ProviderSelection) : 'openai';
   };
@@ -104,29 +140,45 @@ async function main() {
   // decision, not a speed choice). A coordinated worker-pool pre-fill in the
   // SubtitleController's worker-pool pre-fill keeps it ahead of playback.
   const translateSubtitle = async (texts: string[]) => {
+    const generation = pageGeneration;
     const res = await sendRequest('translation.translate', {
       texts,
       from: settings.sourceLanguage,
       to: settings.targetLanguage,
       context: translationContext(),
     });
-    entityMemory.recordAll(res.entities, { domain: pageDomainClass() });
+    if (generation === pageGeneration) entityMemory.recordAll(res.entities, { domain: pageDomainClass() });
     return res.translations;
   };
 
-  const translatePage = async (segments: QualitySegment[]) => {
+  async function repairPageUnits(units:QualitySegment[],translations:string[],signal:AbortSignal):Promise<string[]> {
+    const generation=pageGeneration;const budget=repairBudget;const config=settings;const selection=aiTranslationProvider();
+    const available=selection==='anthropic'?!!config.providers.anthropic?.apiKey:selection==='openai'?!!config.providers.openai?.apiKey:selection.startsWith('custom:')&&!!config.customEndpoints.find(endpoint=>`custom:${endpoint.id}`===selection)?.baseUrl;
+    const known={...translationContext().entities,...termsFor(config,pageDomainClass(),config.targetLanguage)};
+    return Promise.all(units.map(async(seg,index)=>budget.repair({text:seg.text,translation:translations[index]??'',from:config.sourceLanguage,to:config.targetLanguage,known,signal,enabled:config.qualityRepair.enabled,available,run:async()=>{
+      const failures=checkInvariants(plainInline(seg.text),plainInline(translations[index]??''),known).failures.map(f=>f.type);
+      const result=await sendTranslation('translation.translateQuality',{segments:[seg],from:config.sourceLanguage,to:config.targetLanguage,provider:selection,model:selection==='anthropic'?config.repairModel:undefined,domain:pageDomain,glossary:pageGlossary,repair:{previous:translations[index]??'',failures}},signal);
+      signal.throwIfAborted();if(generation!==pageGeneration)throw new DOMException('Stale repair','AbortError');return result.translations[0]??'';
+    }})));
+  }
+
+  const translatePage = async (segments: QualitySegment[], signal: AbortSignal) => {
+    const generation = pageGeneration;
     // Sentence-aware units: each block is split into sentences so the model
     // parses one sentence at a time; the block is recomposed afterwards.
     if (pageMode === 'ai') {
       const { units, counts } = expandSegments(segments, true);
-      const res = await sendRequest('translation.translateQuality', {
+      const res = await sendTranslation('translation.translateQuality', {
         segments: units,
         from: settings.sourceLanguage,
         to: settings.targetLanguage,
         provider: aiTranslationProvider(),
-        domain: pageDomain,
+        model:aiTranslationProvider()==='anthropic'?settings.repairModel:undefined,
+        domain: pageDomain ?? (pageDomainClass()==='general'?undefined:pageDomainClass()),
         glossary: pageGlossary,
-      });
+      }, signal);
+      signal.throwIfAborted();
+      if (generation !== pageGeneration) throw new DOMException('Stale page', 'AbortError');
       if (res.glossary) {
         pageGlossary = { ...pageGlossary, ...res.glossary };
         // Share proper-noun renderings with the fast/subtitle pipeline too.
@@ -135,23 +187,27 @@ async function main() {
         }
       }
       if (!pageDomain && res.domain) pageDomain = res.domain; // lock in after batch 1
-      return recomposeBlocks(res.translations, counts);
+      return recomposeBlocks(await repairPageUnits(units,res.translations,signal), counts);
     }
     const { units, counts } = expandSegments(segments, false);
-    const res = await sendRequest('translation.translate', {
+    const res = await sendTranslation('translation.translate', {
       texts: units.map((u) => u.text),
       from: settings.sourceLanguage,
       to: settings.targetLanguage,
       provider: settings.pageTranslationProvider,
       context: translationContext(),
-    });
-    entityMemory.recordAll(res.entities, { domain: pageDomainClass() });
-    return recomposeBlocks(res.translations, counts);
+      kind: 'page',
+    }, signal);
+    signal.throwIfAborted();
+    if (generation !== pageGeneration) throw new DOMException('Stale page', 'AbortError');
+    if (generation === pageGeneration) entityMemory.recordAll(res.entities, { domain: pageDomainClass() });
+    return recomposeBlocks(await repairPageUnits(units,res.translations,signal), counts);
   };
 
   let errorToastShown = false;
   const translator = new PageTranslator({
     translate: translatePage,
+    rules:rulesFor(settings,location.hostname),
     targetLanguage: settings.targetLanguage,
     mode: settings.displayMode,
     quality: settings.pageTranslationMode === 'ai',
@@ -169,12 +225,24 @@ async function main() {
     },
   });
 
+  const hoverPageTranslator=new PageTranslator({translate:translatePage,targetLanguage:settings.targetLanguage,mode:'bilingual',style:settings.translationStyle,fontScale:settings.fontScale,rules:rulesFor(settings,location.hostname)});
+  let hoverController:HoverTranslator|undefined;
+  function stopHover(){hoverController?.stop();hoverController=undefined;hoverPageTranslator.stop();}
+  function configureHover(){
+    stopHover();if(!settings.hoverTranslation.enabled||translator.active||settings.neverTranslateSites.includes(location.hostname))return;
+    hoverPageTranslator.configure({targetLanguage:settings.targetLanguage,quality:settings.pageTranslationMode==='ai',style:settings.translationStyle,fontScale:settings.fontScale,rules:rulesFor(settings,location.hostname)});
+    hoverPageTranslator.start(false);
+    hoverController=new HoverTranslator({modifier:settings.hoverTranslation.modifier,resolve:target=>collectTranslatableBlocks(document.body,rulesFor(settings,location.hostname)).find(el=>el===target||el.contains(target)),translate:element=>{if(!translator.active)hoverPageTranslator.translateElement(element);}});hoverController.start();
+  }
+
   function togglePage() {
     if (translator.active) {
       translator.stop();
+      configureHover();
       uiStore.set({ pageActive: false, progress: { done: 0, total: 0 } });
     } else {
       errorToastShown = false; // re-arm the one-time error toast for this run
+      stopHover();
       translator.start();
       uiStore.set({ pageActive: true });
     }
@@ -610,9 +678,10 @@ async function main() {
     y: number,
     anchor?: AnchorRect,
   ) {
-    const aiOn = settings.ai.kind !== 'none';
+    const aiOn = isAssistantConfigured(settings) && !isChineseLookup(word);
     uiStore.set({
       wordCard: { x, y, anchor, word, context, loading: true, saved: false },
+      sentenceCard: null,
       toolbar: null,
     });
     try {
@@ -620,7 +689,7 @@ async function main() {
       // Show the base entry (word, IPA, translated definitions) immediately;
       // the AI enrichment (CEFR + collocations) streams in without blocking.
       uiStore.set((prev) =>
-        prev.wordCard?.word === word
+        prev.wordCard?.word === word && prev.wordCard.context === context
           ? { wordCard: { ...prev.wordCard, entry, loading: false, enrichLoading: aiOn } }
           : {},
       );
@@ -628,7 +697,7 @@ async function main() {
         sendRequest('dictionary.enrich', { word })
           .then((enrichment) =>
             uiStore.set((prev) =>
-              prev.wordCard?.word === word && prev.wordCard.entry
+              prev.wordCard?.word === word && prev.wordCard.context === context && prev.wordCard.entry
                 ? {
                     wordCard: {
                       ...prev.wordCard,
@@ -645,7 +714,7 @@ async function main() {
           )
           .catch(() =>
             uiStore.set((prev) =>
-              prev.wordCard?.word === word
+              prev.wordCard?.word === word && prev.wordCard.context === context
                 ? { wordCard: { ...prev.wordCard, enrichLoading: false } }
                 : {},
             ),
@@ -653,7 +722,7 @@ async function main() {
       }
     } catch (err) {
       uiStore.set((prev) =>
-        prev.wordCard?.word === word
+        prev.wordCard?.word === word && prev.wordCard.context === context
           ? {
               wordCard: {
                 ...prev.wordCard,
@@ -666,9 +735,15 @@ async function main() {
     }
   }
 
-  async function openSentenceCard(text: string, x: number, y: number, anchor?: AnchorRect) {
+  async function openSentenceCard(text: string, x: number, y: number, anchor?: AnchorRect, lookupChinese = true) {
+    if (lookupChinese && isChineseLookup(text)) {
+      const selection = window.getSelection();
+      const context = selection?.anchorNode ? sentenceAround(selection.anchorNode, text) : undefined;
+      return openWordCard(text.trim(), context, x, y, anchor);
+    }
     uiStore.set({
       sentenceCard: { x, y, anchor, text, loading: true, saved: false },
+      wordCard: null,
       toolbar: null,
     });
     try {
@@ -724,16 +799,37 @@ async function main() {
     togglePage,
     toolbarTranslate() {
       const t = uiStore.get().toolbar;
-      if (t) void openSentenceCard(t.text, t.x, t.y, t.anchor);
+      if (t) void openSentenceCard(t.text, t.x, t.y, t.anchor, false);
     },
     toolbarLookup() {
       const t = uiStore.get().toolbar;
-      if (t) void openWordCard(t.text.trim(), undefined, t.x, t.y, t.anchor);
+      if (t) {
+        const selection = window.getSelection();
+        const context = selection?.anchorNode ? sentenceAround(selection.anchorNode, t.text) : undefined;
+        void openWordCard(t.text.trim(), context, t.x, t.y, t.anchor);
+      }
     },
+    toolbarSpeak() {
+      const t = uiStore.get().toolbar;
+      if (t) speak(t.text, wordSpeechLanguage(t.text));
+      uiStore.set({toolbar: null});
+    },
+    toolbarCopy() {
+      const t = uiStore.get().toolbar;
+      if (t) void copyText(t.text).then(() => showToast('已复制'), () => showToast('复制失败'));
+      uiStore.set({toolbar: null});
+    },
+    toolbarClose() { uiStore.set({toolbar: null}); },
     toolbarExplain() {
       const t = uiStore.get().toolbar;
       if (!t) return;
-      void openSentenceCard(t.text, t.x, t.y, t.anchor).then(() => actions.sentenceAI('grammar'));
+      if (isChineseLookup(t.text)) {
+        const selection = window.getSelection();
+        const context = selection?.anchorNode ? sentenceAround(selection.anchorNode, t.text) : undefined;
+        void openWordCard(t.text, context, t.x, t.y, t.anchor).then(() => actions.wordAI('explain'));
+      } else {
+        void openSentenceCard(t.text, t.x, t.y, t.anchor, false).then(() => actions.sentenceAI('grammar'));
+      }
     },
     toolbarSave() {
       const t = uiStore.get().toolbar;
@@ -766,10 +862,10 @@ async function main() {
       const sense = card.entry?.senses[0];
       void sendRequest('vocabulary.add', {
         word: card.word,
-        translation: sense?.meaningTranslation ?? sense?.meaning ?? '',
-        ipa: card.entry?.ipa,
+        translation: dictionaryGloss(card.entry),
+        ipa: card.entry?.pinyin ?? card.entry?.ipa,
         partOfSpeech: sense?.partOfSpeech,
-        example: sense?.example ?? card.context,
+        example: card.entry?.examples?.[0] ?? sense?.example ?? card.context,
         cefr: card.entry?.cefr,
         sourceUrl: location.href,
         sourceTitle: document.title,
@@ -786,9 +882,11 @@ async function main() {
       const card = uiStore.get().wordCard;
       if (!card) return;
       if (card.entry?.audioUrl) {
-        void new Audio(card.entry.audioUrl).play().catch(() => speak(card.word));
+        speechGeneration++;
+        void sendRequest('speech.stop', null).catch(() => {});
+        void new Audio(card.entry.audioUrl).play().catch(() => speak(wordSpeechText(card.word, card.context), wordSpeechLanguage(card.word)));
       } else {
-        speak(card.word);
+        speak(wordSpeechText(card.word, card.context), wordSpeechLanguage(card.word));
       }
     },
     wordAI(kind) {
@@ -869,7 +967,7 @@ async function main() {
       const card = uiStore.get().sentenceCard;
       if (!card) return;
       const payload = `${card.text}\n${card.translation ?? ''}\n— ${document.title} (${location.href})`;
-      void navigator.clipboard.writeText(payload).then(
+      void copyText(payload).then(
         () => showToast('已复制'),
         () => showToast('复制失败'),
       );
@@ -937,6 +1035,14 @@ async function main() {
       uiStore.set({ quickTranslateOpen: !uiStore.get().quickTranslateOpen, playerMenu: null });
     },
     closeQuickTranslate: () => uiStore.set({ quickTranslateOpen: false }),
+    lookupPronunciation: async (word) => {
+      const entry = await sendRequest('dictionary.lookup', { word });
+      if (entry.pronunciations?.length) return entry.pronunciations;
+      return entry.ipa || entry.audioUrl
+        ? [{ accent: 'other', ipa: entry.ipa, audioUrl: entry.audioUrl }]
+        : [];
+    },
+    playPronunciation,
     translateText: async (text, from, to) => {
       const res = await sendRequest('translation.translate', { texts: [text], from, to });
       return res.translations[0] ?? '';
@@ -957,7 +1063,7 @@ async function main() {
     const names: Record<string, string> = {
       google: 'Google 翻译',
       deepl: 'DeepL',
-      openai: 'OpenAI',
+      openai: 'OpenAI',anthropic:'Claude',
       azure: 'Azure',
     };
     if (s.translationProvider.startsWith('custom:')) {
@@ -973,7 +1079,7 @@ async function main() {
 
   createRoot(mount).render(createElement(App, { actions }));
   uiStore.set({
-    aiAvailable: settings.ai.kind !== 'none',
+    aiAvailable: isAssistantConfigured(settings),
     subtitleStyle: settings.subtitleStyle,
     translationLabel: translationLabel(settings),
     fabPos: settings.fabPos,
@@ -994,9 +1100,8 @@ async function main() {
       // The toolbar is for a hand-selected phrase/sentence. A single word is
       // handled by double-click → dictionary card, so it never raises the
       // toolbar (avoids the stacked-UI clutter).
-      const isPhrase = !!info && /\s/.test(info.text.trim());
-      if (info && isPhrase && info.text.length <= 1200 && /[a-zA-Z]/.test(info.text)) {
-        uiStore.set({ toolbar: { x: info.x, y: info.y, text: info.text, anchor: info.anchor } });
+      if (info && info.text.length <= 1200 && /[a-zA-Z\p{Script=Han}]/u.test(info.text)) {
+        uiStore.set({ toolbar: { x: info.x, y: info.y, text: info.text, anchor: info.anchor }, wordCard: null, sentenceCard: null });
       } else {
         uiStore.set({ toolbar: null });
       }
@@ -1010,6 +1115,9 @@ async function main() {
 
   document.addEventListener('dblclick', (e) => {
     if (isOwnEvent(e)) return;
+    // Opt-in only: a plain double/triple-click is how people select text to
+    // copy, so the dictionary card opens on ⌥/Alt + double-click.
+    if (!e.altKey) return;
     const selection = window.getSelection();
     const word = selection?.toString().trim() ?? '';
     if (!/^[A-Za-z][A-Za-z'-]{1,40}$/.test(word)) return;
@@ -1084,20 +1192,61 @@ async function main() {
     }
   });
 
+  function resetPageContext(): void {
+    pageGeneration++;
+    repairBudget=new QualityRepairBudget(settings.qualityRepair.maxPerPage,recordRepair);
+    entityMemory = new EntityMemory();
+    pageGlossary = {};
+    pageDomain = undefined;
+    classifiedDomain = undefined;
+    errorToastShown = false;
+  }
+  function pageSettingsFingerprint(value: UserSettings): string {
+    return JSON.stringify([value.sourceLanguage,value.targetLanguage,value.pageTranslationProvider,value.translationProvider,value.pageTranslationMode,value.providers,value.customEndpoints,value.translationStyle,value.fontScale,value.rateLimits,value.siteRules,value.userGlossary,value.hoverTranslation,value.qualityRepair,value.repairModel]);
+  }
+  let pageUrl = location.href;
+  function onPageNavigation(): void {
+    if (pageUrl === location.href) return;
+    pageUrl = location.href;
+    const active = translator.active;
+    stopHover();
+    if (active) translator.stop();
+    resetPageContext();
+    if (active) translator.start();
+    configureHover();
+  }
+  const navigation = (window as unknown as {navigation?: EventTarget}).navigation;
+  navigation?.addEventListener('navigatesuccess', onPageNavigation);
+  window.addEventListener('popstate', onPageNavigation);
+  window.addEventListener('hashchange', onPageNavigation);
+
   /* ---------- settings live-reload ---------- */
 
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== 'local' || !changes['lf-settings']) return;
     void sendRequest('settings.get', null).then((next) => {
+      const previousFingerprint = pageSettingsFingerprint(settings);
+      const wasActive = translator.active;
+      const changed = previousFingerprint !== pageSettingsFingerprint(next);
+      if (changed && wasActive) translator.stop();
       settings = next;
+      if (changed) {
+        resetPageContext();
+        pageMode = next.pageTranslationMode;
+        translator.configure({targetLanguage:next.targetLanguage, quality:pageMode === 'ai', style:next.translationStyle, fontScale:next.fontScale, mode:next.displayMode,rules:rulesFor(next,location.hostname)});
+        if (wasActive) translator.start();
+      }
       uiStore.set({
-        aiAvailable: next.ai.kind !== 'none',
+        aiAvailable: isAssistantConfigured(next),
         subtitleStyle: next.subtitleStyle,
         translationLabel: translationLabel(next),
       });
       translator.setMode(next.displayMode);
+      configureHover();
     });
   });
+
+  configureHover();
 
   /* ---------- reading statistics (local only) ---------- */
 
@@ -1223,37 +1372,85 @@ async function startChildSubtitleRuntime() {
 const NOVELTY_VOICE =
   /albert|bad news|bahh|bells|boing|bubbles|cellos|deranged|good news|jester|organ|superstar|trinoids|whisper|wobble|zarvox|flo|grandma|grandpa|reed|rocko|sandy|shelley|eddy|junior|kathy|ralph|fred/i;
 
-function pickEnglishVoice(voices: SpeechSynthesisVoice[]): SpeechSynthesisVoice | undefined {
-  const en = voices.filter((v) => /^en(-|$)/i.test(v.lang));
-  if (en.length === 0) return undefined;
+function pickEnglishVoice(
+  voices: SpeechSynthesisVoice[],
+  lang: SpeechLang = 'en-US',
+): SpeechSynthesisVoice | undefined {
+  const en = voices.filter((v) => /^en(-|$)/i.test(v.lang) && !NOVELTY_VOICE.test(v.name));
+  if (en.length === 0) return voices.find((v) => /^en(-|$)/i.test(v.lang));
   const named = (re: RegExp) => en.find((v) => re.test(v.name));
+  const sameLang = (v: SpeechSynthesisVoice) => v.lang.replace('_', '-').toLowerCase() === lang.toLowerCase();
+  const preferred =
+    lang === 'en-GB'
+      ? named(/Google UK English/i) || named(/^Daniel/i) || named(/^(Kate|Serena|Arthur|Oliver)/i)
+      : lang === 'en-AU'
+        ? named(/^(Karen|Lee|Catherine)/i)
+        : named(/Google US English/i) || named(/^Samantha/i) || named(/^Alex$/i);
   return (
+    preferred ||
+    en.find((v) => sameLang(v) && v.default) ||
+    en.find(sameLang) ||
     named(/Google US English/i) ||
-    named(/Google UK English/i) ||
     named(/^Samantha/i) ||
-    named(/^Alex$/i) ||
-    named(/^Daniel/i) ||
-    en.find((v) => v.lang === 'en-US' && v.default && !NOVELTY_VOICE.test(v.name)) ||
-    en.find((v) => v.lang === 'en-US' && !NOVELTY_VOICE.test(v.name)) ||
-    en.find((v) => !NOVELTY_VOICE.test(v.name)) ||
+    en.find((v) => v.lang === 'en-US') ||
     en[0]
   );
 }
 
-function speak(text: string, retried = false) {
+type SpeechLang = 'en-US' | 'en-GB' | 'en-AU' | 'zh-CN';
+
+const ACCENT_SPEECH_LANG: Record<PronunciationAccent, SpeechLang> = {
+  uk: 'en-GB',
+  us: 'en-US',
+  au: 'en-AU',
+  other: 'en-US',
+};
+
+let speechGeneration = 0;
+function speak(text: string, lang: SpeechLang = 'en-US') {
+  const generation = ++speechGeneration;
+  speechSynthesis.cancel();
+  pronunciationAudio?.pause();
+  void sendRequest('speech.play', {text,lang}).catch(() => {
+    if (generation !== speechGeneration) return;
+    showToast('微软语音暂不可用，已改用系统声音');
+    speakSystem(text,lang);
+  });
+}
+
+function speakSystem(text: string, lang: SpeechLang = 'en-US') {
+  // The browser resolves a default voice from utterance.lang even before
+  // getVoices() is populated. Waiting only for voiceschanged can stall forever.
   const voices = speechSynthesis.getVoices();
-  // Voices can load asynchronously — wait once for them before speaking.
-  if (voices.length === 0 && !retried) {
-    speechSynthesis.addEventListener('voiceschanged', () => speak(text, true), { once: true });
-    return;
-  }
   const utterance = new SpeechSynthesisUtterance(text);
-  utterance.lang = 'en-US';
-  const voice = pickEnglishVoice(voices);
+  utterance.lang = lang;
+  const voice = lang === 'zh-CN'
+    ? voices.find(v => v.lang === 'zh-CN') ?? voices.find(v => /^zh[-_](CN|Hans)/i.test(v.lang)) ?? voices.find(v => /^zh/i.test(v.lang))
+    : pickEnglishVoice(voices, lang);
   if (voice) utterance.voice = voice;
   utterance.rate = 0.95;
   speechSynthesis.cancel(); // drop any queued utterance (e.g. a novelty one)
   speechSynthesis.speak(utterance);
+}
+
+let pronunciationAudio: HTMLAudioElement | null = null;
+
+/** Real recording first (dictionary audio); the accent's TTS voice if it's missing or blocked. */
+function playPronunciation(text: string, accent: PronunciationAccent, audioUrl?: string) {
+  pronunciationAudio?.pause();
+  speechSynthesis.cancel();
+  speechGeneration++;
+  void sendRequest('speech.stop', null).catch(() => {});
+  const lang = ACCENT_SPEECH_LANG[accent];
+  if (!audioUrl) {
+    speak(text, lang);
+    return;
+  }
+  const audio = new Audio(audioUrl);
+  pronunciationAudio = audio;
+  void audio.play().catch(() => {
+    if (pronunciationAudio === audio) speak(text, lang);
+  });
 }
 
 /** The current YouTube videoId (watch `?v=`, or /shorts//embed/ path), or null. */

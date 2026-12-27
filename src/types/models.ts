@@ -4,7 +4,7 @@ export type LanguageCode = string; // BCP-47-ish, e.g. 'en', 'zh-CN', 'auto'
 
 export type DisplayMode = 'bilingual' | 'translation-only' | 'original' | 'side-by-side';
 
-export type TranslationProviderId = 'google' | 'deepl' | 'openai' | 'azure' | 'custom';
+export type TranslationProviderId = 'google' | 'deepl' | 'openai' | 'azure' | 'custom' | 'anthropic';
 
 export type ReviewStatus = 'new' | 'learning' | 'reviewing' | 'mastered';
 
@@ -19,6 +19,7 @@ export interface TranslationRecord {
 }
 
 export interface Vocabulary {
+  updatedAt?: number;
   id: string;
   word: string;
   translation: string;
@@ -35,6 +36,7 @@ export interface Vocabulary {
 }
 
 export interface Sentence {
+  updatedAt?: number;
   id: string;
   text: string;
   translation: string;
@@ -102,10 +104,27 @@ export interface AIConversation {
   updatedAt: number;
 }
 
+export type PronunciationAccent = 'uk' | 'us' | 'au' | 'other';
+
+export interface Pronunciation {
+  accent: PronunciationAccent;
+  ipa?: string;
+  audioUrl?: string;
+}
+
 export interface DictionaryEntry {
+  language?: 'zh';
+  pinyin?: string;
+  details?: string;
+  characterBreakdown?: boolean;
+  examples?: string[];
+  notice?: string;
+  source?: string;
   word: string;
   ipa?: string;
   audioUrl?: string;
+  /** Per-accent IPA + recordings (UK / US first); absent on older cached entries. */
+  pronunciations?: Pronunciation[];
   senses: Array<{
     partOfSpeech: string;
     meaning: string;

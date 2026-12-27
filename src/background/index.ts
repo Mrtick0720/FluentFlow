@@ -1,3 +1,6 @@
+import { MicrosoftSpeechService } from '@/services/speech/service';
+import {prepareBackup,commitBackup,parseBackup,importBackup} from '@/services/storage/backup';
+import { TranslationRequests } from './translationRequests';
 import { AIService } from '@/services/ai/service';
 import { cacheClear, cacheSweep } from '@/services/cache/ttlCache';
 import { DictionaryService } from '@/services/dictionary/service';
@@ -16,6 +19,7 @@ import {
 } from '@/services/storage/settingsStore';
 import { fetchModelIds } from '@/services/ai/models';
 import { createDefaultRegistry } from '@/services/translation/registry';
+import { riskStats } from '@/services/translation/riskStats';
 import { TranslationService, resolveProvider } from '@/services/translation/service';
 import { smartGroupTranslate } from '@/services/subtitle/smart';
 import {
@@ -26,7 +30,13 @@ import {
 } from '@/shared/messages';
 import { MessageRouter, toAppError } from './router';
 
+const microsoftSpeech = new MicrosoftSpeechService();
 const translationService = new TranslationService(createDefaultRegistry());
+
+// Phase-1 risk observability: local-only counters, inspectable from the
+// service-worker console via __lfRiskStats(). No telemetry, no persistence.
+(globalThis as unknown as { __lfRiskStats: () => unknown }).__lfRiskStats = () =>
+  riskStats.summary();
 const aiService = new AIService();
 const dictionaryService = new DictionaryService(translationService, aiService);
 const vocabulary = new VocabularyRepository();
@@ -101,9 +111,16 @@ async function setTranslatingIcon(tabId: number, active: boolean): Promise<void>
   }
 }
 
+const translationRequests = new TranslationRequests();
 const router = new MessageRouter()
-  .on('translation.translate', (req) => translationService.translate(req))
-  .on('translation.translateQuality', (req) => translationService.translateQuality(req))
+  .on('risk.validation',async ({outcome})=>{riskStats.recordValidation(outcome);return null;})
+  .on('backup.preview', ({raw}) => prepareBackup(raw))
+  .on('backup.import', ({token}) => commitBackup(token))
+  .on('translation.cancel', async ({requestId}, sender) => { translationRequests.cancel(sender, requestId); return null; })
+  .on('translation.translate', (req, sender) => translationRequests.run(sender, req.requestId, signal => translationService.translate({...req, signal})))
+  .on('translation.translateQuality', (req, sender) => translationRequests.run(sender, req.requestId, signal => translationService.translateQuality({...req, signal})))
+  .on('speech.play', ({text,lang}) => microsoftSpeech.play(text,lang))
+  .on('speech.stop', () => microsoftSpeech.stop())
   .on('dictionary.lookup', ({ word, context }) => dictionaryService.lookup(word, context))
   .on('dictionary.enrich', ({ word }) => dictionaryService.enrich(word))
   .on('vocabulary.add', (req) => vocabulary.add(req))
@@ -113,7 +130,7 @@ const router = new MessageRouter()
     await vocabulary.remove(id);
     return null;
   })
-  .on('vocabulary.import', async ({ items }) => ({ imported: await vocabulary.importMany(items) }))
+  .on('vocabulary.import', async ({ items }) => { const result = await importBackup(parseBackup({vocabulary:items})); return {imported:result.added + result.updated}; })
   .on('vocabulary.review', async ({ id, outcome }) => {
     const item = await vocabulary.get(id);
     if (!item) throw new Error('word not found');
@@ -236,7 +253,7 @@ chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.removeAll(() => {
     chrome.contextMenus.create({
       id: MENU.translateSelection,
-      title: 'FluentFlow: 翻译选中文本',
+      title: 'FluentFlow: 查字词 / 翻译选中文本',
       contexts: ['selection'],
     });
     chrome.contextMenus.create({
@@ -280,7 +297,7 @@ chrome.commands.onCommand.addListener(async (command, tab) => {
       await sendToTab(tabId, 'content.translateSelection', null);
     } else if (command === 'cycle-display-mode') {
       const settings = await getSettingsRedacted();
-      const order = ['bilingual', 'translation-only', 'original'] as const;
+      const order = ['bilingual', 'translation-only', 'original', 'side-by-side'] as const;
       const next = order[(order.indexOf(settings.displayMode as (typeof order)[number]) + 1) % order.length]!;
       await updateSettings({ displayMode: next });
       await sendToTab(tabId, 'content.setDisplayMode', { mode: next });

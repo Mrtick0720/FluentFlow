@@ -105,6 +105,7 @@ export function expandSegments(
   const units: QualitySegment[] = [];
   const counts: number[] = [];
   for (const seg of segments) {
+    if(seg.format==='inline'){units.push({...seg});counts.push(1);continue;}
     const sentences = seg.isTitle ? [seg.text.trim()].filter(Boolean) : splitSentences(seg.text);
     counts.push(sentences.length);
     if (!quality) {

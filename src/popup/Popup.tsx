@@ -12,6 +12,7 @@ const PROVIDERS: Array<{ value: TranslationProviderId; label: string }> = [
   { value: 'google', label: '谷歌翻译（免费）' },
   { value: 'deepl', label: 'DeepL' },
   { value: 'openai', label: 'OpenAI' },
+  { value: 'anthropic', label: 'Claude' },
   { value: 'azure', label: 'Azure' },
   { value: 'custom', label: '自定义端点' },
 ];
@@ -30,6 +31,7 @@ function brandBadge(
       google: { label: 'G', bg: '#4285F4' },
       deepl: { label: 'D', bg: '#0F2B46' },
       openai: { label: '◍', bg: '#10A37F' },
+      anthropic:{label:'✳',bg:'#D97757'},
       azure: { label: 'Az', bg: '#0078D4' },
       custom: { label: '⚙', bg: '#64748B' },
     }[provider as TranslationProviderId];

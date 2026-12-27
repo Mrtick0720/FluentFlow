@@ -31,8 +31,8 @@ describe('Quick Translate reference UI', () => {
     expect(cssSource).toMatch(/\.lf-qt-col-in\s*\{[^}]*background:\s*#262626/s);
     expect(cssSource).toMatch(/\.lf-qt-col-out\s*\{[^}]*background:\s*#181818/s);
     expect(cssSource).toContain('grid-template-columns: 1fr 1fr');
-    expect(cssSource).toContain('width: min(96vw, 1400px)');
-    expect(cssSource).toContain('height: min(90vh, 900px)');
+    expect(cssSource).toContain('width: min(92vw, 760px)');
+    expect(cssSource).toContain('height: min(84vh, 500px)');
   });
 
   it('overlays the swap control on the center boundary', () => {

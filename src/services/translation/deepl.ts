@@ -1,3 +1,5 @@
+import {hasInline,escapeInline,decodeInline} from './inlineProtocol';
+import { translationFetch } from './http';
 import type { ProviderSettings } from '@/shared/settings';
 import {
   expectOk,
@@ -13,25 +15,27 @@ export class DeepLProvider implements TranslationProvider {
   readonly displayName = 'DeepL';
   readonly requiresKey = true;
 
-  async translate({ texts, from, to }: TranslateParams, config: ProviderSettings): Promise<string[]> {
+  async translate({ texts, from, to, signal }: TranslateParams, config: ProviderSettings): Promise<string[]> {
     if (!config.apiKey) throw new TranslationError('auth', 'deepl: API key not configured');
     const host = config.apiKey.endsWith(':fx') ? 'api-free.deepl.com' : 'api.deepl.com';
+    const markup=texts.some(hasInline);
     const body: Record<string, unknown> = {
-      text: texts,
+      text: markup?texts.map(text=>`<lf>${hasInline(text)?text:escapeInline(text)}</lf>`):texts,
+      ...(markup?{tag_handling:'xml',outline_detection:false}:{}),
       target_lang: toDeepLLang(to),
     };
     if (from !== 'auto') body.source_lang = toDeepLLang(from).split('-')[0];
 
     let res: Response;
     try {
-      res = await fetch(`https://${host}/v2/translate`, {
+      res = await translationFetch(`https://${host}/v2/translate`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `DeepL-Auth-Key ${config.apiKey}`,
         },
         body: JSON.stringify(body),
-      });
+      }, { key: 'deepl', limit: config.concurrency ?? 2, timeoutMs: 20000, signal });
     } catch (e) {
       throw networkError('deepl', e);
     }
@@ -40,7 +44,7 @@ export class DeepLProvider implements TranslationProvider {
     if (!data.translations || data.translations.length !== texts.length) {
       throw new TranslationError('provider_error', 'deepl: unexpected response shape');
     }
-    return data.translations.map((t) => t.text);
+    return data.translations.map((t,i) => {if(!markup)return t.text;const value=t.text.replace(/^<lf>/,'').replace(/<\/lf>$/,'').replace(/<c(\d+)\s*\/>/g,'<c$1/>');return hasInline(texts[i]!)?value:decodeInline(value);});
   }
 }
 

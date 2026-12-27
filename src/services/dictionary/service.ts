@@ -1,3 +1,5 @@
+import { isChineseLookup } from '@/shared/chinese';
+import { localChineseEntry, chineseCharacterBreakdown } from './chinese';
 import { cacheGet, cacheSet } from '@/services/cache/ttlCache';
 import { dictionaryEnrichmentPrompt } from '@/services/ai/prompts';
 import type { AIService } from '@/services/ai/service';
@@ -5,7 +7,7 @@ import { getSettings } from '@/services/storage/settingsStore';
 import { TranslationError } from '@/services/translation/provider';
 import type { TranslationService } from '@/services/translation/service';
 import type { ProviderSelection } from '@/shared/settings';
-import type { DictionaryEntry, Vocabulary } from '@/types/models';
+import type { DictionaryEntry, Pronunciation, PronunciationAccent, Vocabulary } from '@/types/models';
 
 const API = 'https://api.dictionaryapi.dev/api/v2/entries/en/';
 
@@ -19,9 +21,11 @@ export class DictionaryService {
     private ai: AIService,
   ) {}
 
-  async lookup(word: string, _context?: string): Promise<DictionaryEntry> {
+  async lookup(word: string, context?: string): Promise<DictionaryEntry> {
     const normalized = word.trim().toLowerCase();
     if (!normalized) throw new TranslationError('provider_error', 'dictionary: empty word');
+
+    if (isChineseLookup(normalized)) return this.lookupChinese(normalized, context);
 
     const settings = await getSettings();
     const cacheKey = `${normalized}|${settings.targetLanguage}`;
@@ -43,6 +47,10 @@ export class DictionaryService {
     return entry;
   }
 
+  private async lookupChinese(word: string, _context?: string): Promise<DictionaryEntry> {
+    return await localChineseEntry(word) ?? chineseCharacterBreakdown(word);
+  }
+
   /**
    * AI enrichment for a word (CEFR level + collocations). Called separately by
    * the popup after the base entry renders, so it never blocks the card.
@@ -51,7 +59,7 @@ export class DictionaryService {
    */
   async enrich(word: string): Promise<{ cefr?: Vocabulary['cefr']; collocations?: string[] }> {
     const normalized = word.trim().toLowerCase();
-    if (!normalized || !(await this.ai.isConfigured())) return {};
+    if (!normalized || isChineseLookup(normalized) || !(await this.ai.isConfigured())) return {};
     try {
       const raw = await this.ai.complete(
         dictionaryEnrichmentPrompt(normalized),
@@ -134,6 +142,7 @@ export function parseDictionaryApiResponse(word: string, data: unknown): Diction
 
   const withAudio = first.phonetics?.find((p) => p.audio);
   const withText = first.phonetics?.find((p) => p.text);
+  const pronunciations = parsePronunciations(data);
 
   const senses: DictionaryEntry['senses'] = [];
   for (const meaning of first.meanings ?? []) {
@@ -152,6 +161,53 @@ export function parseDictionaryApiResponse(word: string, data: unknown): Diction
     word,
     ipa: withText?.text,
     audioUrl: withAudio?.audio,
+    pronunciations: pronunciations.length ? pronunciations : undefined,
     senses: senses.slice(0, 6),
   };
+}
+
+const ACCENT_ORDER: PronunciationAccent[] = ['uk', 'us', 'au', 'other'];
+
+/**
+ * dictionaryapi.dev tags accents only through the recording's file name
+ * (`hello-uk.mp3`, `hello-us.mp3`). Group every entry's phonetics by accent so
+ * the UI can show 英 / 美 side by side. IPAs without a recording carry no
+ * accent: they first label a UK/US recording that has none, then fill the
+ * missing one of the UK/US pair (Wiktionary lists RP before GA, so a stray
+ * transcription next to a UK one is the US form).
+ */
+function parsePronunciations(data: unknown[]): Pronunciation[] {
+  const byAccent = new Map<PronunciationAccent, Pronunciation>();
+  const looseIpas: string[] = [];
+  for (const item of data) {
+    const phonetics = (item as { phonetics?: Array<{ text?: string; audio?: string }> }).phonetics;
+    for (const p of phonetics ?? []) {
+      const ipa = p.text?.trim() || undefined;
+      const audioUrl = p.audio?.trim() || undefined;
+      if (!audioUrl) {
+        if (ipa && !looseIpas.includes(ipa)) looseIpas.push(ipa);
+        continue;
+      }
+      const tag = audioUrl.match(/-(uk|us|au)(?:-\d+)?\.mp3(?:$|\?)/i)?.[1]?.toLowerCase();
+      const accent = (tag as PronunciationAccent | undefined) ?? 'other';
+      const prev = byAccent.get(accent);
+      if (!prev) byAccent.set(accent, { accent, ipa, audioUrl });
+      else if (!prev.ipa && ipa) prev.ipa = ipa;
+    }
+  }
+  const taken = new Set([...byAccent.values()].map((p) => p.ipa).filter(Boolean));
+  for (const ipa of looseIpas) {
+    if (taken.has(ipa)) continue;
+    const uk = byAccent.get('uk');
+    const us = byAccent.get('us');
+    const unlabeled = [uk, us].find((p) => p && !p.ipa);
+    if (unlabeled) unlabeled.ipa = ipa;
+    else if (uk && !us) byAccent.set('us', { accent: 'us', ipa });
+    else if (us && !uk) byAccent.set('uk', { accent: 'uk', ipa });
+    else if (!uk && !us && !byAccent.get('other')?.ipa) {
+      byAccent.set('other', { ...byAccent.get('other'), accent: 'other', ipa });
+    } else continue;
+    taken.add(ipa);
+  }
+  return ACCENT_ORDER.flatMap((a) => byAccent.get(a) ?? []);
 }

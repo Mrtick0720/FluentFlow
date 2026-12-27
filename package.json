@@ -1,6 +1,6 @@
 {
   "name": "fluentflow",
-  "version": "0.6.1",
+  "version": "0.7.0-alpha.1",
   "private": true,
   "description": "AI-powered bilingual reading and language learning assistant (Chrome Extension, Manifest V3)",
   "repository": {

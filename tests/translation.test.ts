@@ -45,7 +45,7 @@ describe('GoogleProvider', () => {
   });
 
   it('classifies HTTP 429 as rate_limited', async () => {
-    fetchMock.mockResolvedValue(jsonResponse({}, 429));
+    fetchMock.mockImplementation(async () => jsonResponse({}, 429));
     const provider = new GoogleProvider();
     await expect(
       provider.translate({ texts: ['x'], from: 'auto', to: 'zh-CN' }, {}),

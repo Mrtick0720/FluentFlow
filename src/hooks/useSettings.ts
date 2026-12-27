@@ -7,7 +7,22 @@ export function useSettings() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    sendRequest('settings.get', null).then(setSettings, (e: Error) => setError(e.message));
+    let active = true;
+    let generation = 0;
+    const reload = () => {
+      const request = ++generation;
+      void sendRequest('settings.get', null).then(next => {
+        if (active && request === generation) { setSettings(next); setError(null); }
+      }, (e: Error) => {
+        if (active && request === generation) setError(e.message);
+      });
+    };
+    const onChanged = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+      if (area === 'local' && changes['lf-settings']) reload();
+    };
+    chrome.storage.onChanged.addListener(onChanged);
+    reload();
+    return () => { active = false; chrome.storage.onChanged.removeListener(onChanged); };
   }, []);
 
   const update = useCallback(async (patch: Partial<UserSettings>) => {

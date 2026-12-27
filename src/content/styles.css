@@ -75,7 +75,7 @@ html[data-lf-mode='original'] [data-lf-translated] > .lf-trans {
   display: none !important;
 }
 
-html[data-lf-mode='side-by-side'] [data-lf-translated] {
+html[data-lf-mode='side-by-side'] :is(p,h1,h2,h3,h4,h5,h6,blockquote,div,dd,dt,figcaption)[data-lf-translated]:not(.lf-replaced):not(.lf-stacked) {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 0 18px;
@@ -85,3 +85,13 @@ html[data-lf-mode='side-by-side'] [data-lf-translated] {
 html[data-lf-mode='side-by-side'] [data-lf-translated] > .lf-trans {
   margin-top: 0;
 }
+
+/* Retain the native display type of list items and table cells. */
+[data-lf-translated] > .lf-trans.lf-style-blur { filter: blur(4px); cursor: pointer; transition: filter .15s; }
+[data-lf-translated] > .lf-trans.lf-style-blur:hover,
+[data-lf-translated] > .lf-trans.lf-style-blur:focus,
+[data-lf-translated] > .lf-trans.lf-style-blur.lf-revealed { filter: none; }
+.lf-error { display:inline-block; font:inherit; font-size:.8em; color:inherit; background:transparent; border:1px dashed currentColor; border-radius:4px; padding:2px 6px; margin-left:.5em; cursor:pointer; }
+
+/* Original mode must also reveal compact labels translated in place. */
+html[data-lf-mode='original'] [data-lf-translated].lf-replaced > .lf-original { display: inline !important; }

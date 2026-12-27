@@ -409,6 +409,7 @@ export class SubtitleController {
    * auto-pause/transcript click). Native seek events within
    * INTERNAL_SEEK_WINDOW_MS of this are treated as ours, not a user scrub. */
   private lastInternalSeekAt = 0;
+  private attachGeneration = 0;
   private static readonly INTERNAL_SEEK_WINDOW_MS = 600;
 
   constructor(
@@ -425,7 +426,11 @@ export class SubtitleController {
       return this.state;
     }
 
-    this.tracks = await this.adapter.getSubtitleTracks();
+    const generation = this.attachGeneration;
+    const adapter = this.adapter;
+    const tracks = await adapter.getSubtitleTracks();
+    if (generation !== this.attachGeneration) return this.state;
+    this.tracks = tracks;
     const trackInfos = this.tracks.map((t) => ({ id: t.id, label: t.label, language: t.language }));
 
     // Our panel replaces the player's caption display in both modes.
@@ -481,6 +486,7 @@ export class SubtitleController {
   }
 
   detach(): void {
+    this.attachGeneration++;
     this.cleanup.forEach((fn) => fn());
     this.cleanup = [];
     clearTimeout(this.liveThrottle);

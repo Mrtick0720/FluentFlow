@@ -21,8 +21,15 @@ import type { Glossary, QualitySegment } from '@/services/translation/quality';
  * background router's handler map.
  */
 export interface RequestMap {
+  'speech.play': {req:{text:string;lang:import('@/services/speech/service').SpeechLanguage};res:{engine:'microsoft'|'cancelled'}};
+  'speech.stop': {req:null;res:null};
+  'backup.preview': {req:{raw:string};res:import('@/services/storage/backup').BackupSummary & {token:string}};
+  'backup.import': {req:{token:string};res:import('@/services/storage/backup').BackupSummary};
+  'risk.validation': {req:{outcome:import('@/services/translation/repair').RepairOutcome};res:null};
+  'translation.cancel': { req: {requestId: string}; res: null };
   'translation.translate': {
     req: {
+      requestId?: string;
       texts: string[];
       from: LanguageCode;
       to: LanguageCode;
@@ -31,6 +38,9 @@ export interface RequestMap {
       refresh?: boolean;
       /** page domain + known entity renderings for cross-batch consistency */
       context?: TranslationContext;
+      /** diagnostics only: marks page-sentence units for local risk counters
+       * (Phase 1 validation pipeline); absent for subtitles/popup */
+      kind?: 'page';
     };
     res: {
       translations: string[];
@@ -42,6 +52,9 @@ export interface RequestMap {
   /** High-quality AI page translation: LLM + surrounding context + shared glossary. */
   'translation.translateQuality': {
     req: {
+      model?:string;
+      repair?:{previous:string;failures:string[]};
+      requestId?: string;
       segments: QualitySegment[];
       from: LanguageCode;
       to: LanguageCode;
@@ -147,6 +160,21 @@ export async function sendRequest<T extends RequestType>(
   if (!res) throw Object.assign(new Error('No response from background'), { code: 'internal' });
   if (!res.ok) throw Object.assign(new Error(res.error.message), { code: res.error.code });
   return res.data;
+}
+
+/** AbortSignal stays local; only a correlation ID crosses the runtime channel. */
+export async function sendTranslation<T extends 'translation.translate' | 'translation.translateQuality'>(
+  type: T, payload: RequestMap[T]['req'], signal?: AbortSignal,
+): Promise<RequestMap[T]['res']> {
+  signal?.throwIfAborted();
+  const requestId = crypto.randomUUID();
+  const cancel = () => { void sendRequest('translation.cancel', {requestId}).catch(() => {}); };
+  signal?.addEventListener('abort', cancel, {once:true});
+  try {
+    const result = await sendRequest(type, {...payload, requestId});
+    signal?.throwIfAborted();
+    return result;
+  } finally { signal?.removeEventListener('abort', cancel); }
 }
 
 export async function sendToTab<T extends TabRequestType>(

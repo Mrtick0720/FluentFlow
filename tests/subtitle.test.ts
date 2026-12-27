@@ -891,3 +891,15 @@ describe('isNonSpeechCue', () => {
     expect(isNonSpeechCue('   ')).toBe(true);
   });
 });
+
+
+it('discards stale subtitle attach before registering any listeners',async()=>{
+ const first=deferred<SubtitleTrack[]>();const second=deferred<SubtitleTrack[]>();
+ const video=Object.assign(new EventTarget(),{currentTime:0,playbackRate:1,paused:true});
+ const subscribe=vi.fn(()=>()=>{});
+ const adapter={...fakeAdapter('mock',()=>true),getVideo:()=>video as unknown as HTMLVideoElement,getSubtitleTracks:vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise),onCaptionChanged:subscribe};
+ const controller=new SubtitleController(new VideoAdapterRegistry().register(adapter),{translate:async()=>[],onState:()=>{}});
+ const a=controller.attach('a');const b=controller.attach('b');
+ second.resolve([]);await b;expect(subscribe).toHaveBeenCalledTimes(1);
+ first.resolve([]);await a;expect(subscribe).toHaveBeenCalledTimes(1);controller.detach();
+});

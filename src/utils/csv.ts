@@ -3,8 +3,9 @@ export function toCsv(rows: Array<Array<string | number | undefined>>): string {
     .map((row) =>
       row
         .map((cell) => {
-          const s = cell === undefined ? '' : String(cell);
-          return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+          const raw = cell === undefined ? '' : String(cell);
+          const s = /^[\s]*[=+@-]/.test(raw) ? `'${raw}` : raw;
+          return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
         })
         .join(','),
     )
@@ -19,5 +20,5 @@ export function downloadFile(filename: string, content: string, mime = 'text/pla
   a.href = url;
   a.download = filename;
   a.click();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

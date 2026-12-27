@@ -8,3 +8,7 @@ test-results/
 .env
 .env.*
 .worktrees/
+
+speech-bridge/.auth.json
+
+public/speech-client-config.json

@@ -1,3 +1,6 @@
+import {termsFor} from '@/shared/readingSettings';
+import {protectTerms,plainInline,PROTECTED_PLACEHOLDER_FAILURE} from './inlineProtocol';
+import { throwIfAborted } from './scheduler';
 import { cacheGet, cacheSet } from '@/services/cache/ttlCache';
 import { getSettings } from '@/services/storage/settingsStore';
 import { MAX_BATCH_CHARS, MAX_BATCH_SEGMENTS } from '@/shared/constants';
@@ -12,11 +15,17 @@ import {
   type EntityMap,
   type TranslationContext,
 } from './entityMemory';
+import { checkInvariants } from './invariants';
+import { assessTranslationRisk, type TranslationRiskAssessment } from './riskDetector';
+import { riskStats } from './riskStats';
 import { TranslationError } from './provider';
-import { qualityTranslate, type Glossary, type QualitySegment } from './quality';
+import { qualityTranslate, type Glossary, type QualitySegment, type QualityResult } from './quality';
 import type { ProviderRegistry } from './registry';
 
 export interface QualityTranslateRequest {
+  signal?: AbortSignal;
+  model?:string;
+  repair?:{previous:string;failures:string[]};
   segments: QualitySegment[];
   from: LanguageCode;
   to: LanguageCode;
@@ -27,6 +36,7 @@ export interface QualityTranslateRequest {
 }
 
 export interface TranslateRequest {
+  signal?: AbortSignal;
   texts: string[];
   from: LanguageCode;
   to: LanguageCode;
@@ -34,6 +44,25 @@ export interface TranslateRequest {
   refresh?: boolean;
   /** Page domain + known entity renderings for consistency across batches. */
   context?: TranslationContext;
+  /** Diagnostics only (Phase 1): page-sentence units get local risk counters. */
+  kind?: 'page';
+}
+
+/** Phase-1 observation: score before translation, check invariants after.
+ * Pure local counters — never alters the translation, never adds requests. */
+function observeSentence(
+  assessment: TranslationRiskAssessment,
+  source: string,
+  translation: string,
+  known: EntityMap | undefined,
+): void {
+  if (!translation) {
+    riskStats.recordWouldValidate(assessment);
+    return;
+  }
+  const invariants = checkInvariants(plainInline(source), plainInline(translation), known);
+  riskStats.recordInvariants(invariants);
+  riskStats.recordWouldValidate(assessment, invariants);
 }
 
 /** Cache-key component for the entity renderings that apply to this text, so a
@@ -55,8 +84,23 @@ export function translationCacheKey(
   to: string,
   text: string,
   entities?: EntityMap,
+  fingerprint = '',
+  domain = '',
 ): string {
-  return fnv1a64(`${selection}|${from}|${to}${entityKeyPart(text, entities)}|${text}`);
+  return fnv1a64(JSON.stringify(['v2', selection, fingerprint, PROMPT_VERSION, from, to, domain, entityKeyPart(text, entities), text]));
+}
+
+export const PROMPT_VERSION = '2026-10-24.3';
+function stable(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stable);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).sort(([a],[b]) => a.localeCompare(b)).map(([k,v]) => [k,stable(v)]));
+  return value;
+}
+export function providerFingerprint(selection: string, config: ProviderSettings): string {
+  return fnv1a64(JSON.stringify([selection, config.baseUrl?.replace(/\/+$/, '') ?? '', config.model ?? '', config.region ?? '', PROMPT_VERSION]));
+}
+function formatFailure(err: unknown): boolean {
+  return err instanceof TranslationError && err.code === 'provider_error' && (err.message === PROTECTED_PLACEHOLDER_FAILURE || /response shape|translations in response|valid JSON/.test(err.message));
 }
 
 /** Resolve a selection to the registry provider id and its endpoint config. */
@@ -69,11 +113,11 @@ export function resolveProvider(
     const ep = settings.customEndpoints.find((e) => e.id === id);
     return {
       implId: 'custom',
-      config: ep ? { baseUrl: ep.baseUrl, model: ep.model, apiKey: ep.apiKey } : {},
+      config: ep ? { baseUrl: ep.baseUrl, model: ep.model, apiKey: ep.apiKey, concurrency: settings.rateLimits.llm } : {},
     };
   }
   const implId = selection as TranslationProviderId;
-  return { implId, config: settings.providers[implId] ?? {} };
+  return { implId, config: { ...settings.providers[implId], concurrency: settings.rateLimits[implId === 'openai' || implId === 'custom' || implId === 'anthropic' ? 'llm' : implId] } };
 }
 
 /**
@@ -89,7 +133,9 @@ export class TranslationService {
     /** Entity renderings learned in this call (LLM providers with context only). */
     entities?: EntityMap;
   }> {
+    throwIfAborted(req.signal);
     const settings = await getSettings();
+    throwIfAborted(req.signal);
     const selection = req.provider ?? settings.translationProvider;
     const { implId: providerId, config } = resolveProvider(selection, settings);
     const provider = this.registry.get(providerId);
@@ -97,18 +143,24 @@ export class TranslationService {
     const ttlMs = settings.cache.ttlHours * 3600_000;
     // Built-in canonical renderings outrank whatever the page has learned, so
     // a wrong first rendering can never lock in for a glossary entity.
-    const context = req.context
-      ? { ...req.context, entities: { ...req.context.entities, ...builtinEntityMap(req.context.domain) } }
+    const userTerms=termsFor(settings,req.context?.domain??'general',req.to);
+    const context = req.context || Object.keys(userTerms).length
+      ? { ...req.context, entities: { ...req.context?.entities, ...builtinEntityMap(req.context?.domain), ...userTerms } }
       : undefined;
     const known = context?.entities;
     const variants = builtinVariants(context?.domain);
 
     const results = new Array<string>(req.texts.length);
-    const missing: Array<{ index: number; text: string; key: string }> = [];
+    const missing: Array<{
+      index: number;
+      text: string;
+      key: string;
+      risk?: TranslationRiskAssessment;
+    }> = [];
 
     for (let i = 0; i < req.texts.length; i++) {
       const text = req.texts[i]!;
-      const key = translationCacheKey(selection, req.from, req.to, text, known);
+      const key = translationCacheKey(selection, req.from, req.to, text, known, providerFingerprint(selection, config), context?.domain);
       if (cacheEnabled && !req.refresh) {
         const hit = await cacheGet<string>('translation', key);
         // Ignore entries poisoned by a pre-0.5.2 echo (the source sentence
@@ -118,9 +170,27 @@ export class TranslationService {
           continue;
         }
       }
-      missing.push({ index: i, text, key });
+      // Phase 1: risk-score page sentences BEFORE translation (free, local).
+      const risk =
+        req.kind === 'page'
+          ? assessTranslationRisk({
+              text:plainInline(text),
+              sourceLanguage: req.from,
+              entities: known ? Object.keys(known).filter((src) => text.includes(src)) : undefined,
+            })
+          : undefined;
+      if (risk) riskStats.recordAssessment(risk);
+      missing.push({ index: i, text, key, risk });
     }
 
+    const invoke = async (texts:string[],aware:boolean) => {
+      const shields=texts.map(text=>protectTerms(text,userTerms));
+      const params={texts:shields.map(shield=>shield.text),from:req.from,to:req.to,signal:req.signal,context:aware?context:undefined};
+      const output=aware&&provider.translateWithEntities ? await provider.translateWithEntities(params,config) : {translations:await provider.translate(params,config),entities:undefined};
+      return {...output,translations:output.translations.map((value,i)=>{
+        const shield=shields[i]!;if(!shield.valid(value))throw new TranslationError('provider_error','术语占位符校验失败，请重试或更换引擎');return shield.restore(value);
+      })};
+    };
     const learned: EntityMap = {};
     const batches = batchBy(missing, MAX_BATCH_SEGMENTS, MAX_BATCH_CHARS, (m) => m.text.length);
     // Sub-batches of one request run concurrently — LLM latency dominates, so
@@ -131,28 +201,20 @@ export class TranslationService {
         let translated: string[];
         let reported: EntityMap | undefined;
         try {
-          if (context && provider.translateWithEntities) {
-            const out = await provider.translateWithEntities(
-              { texts, from: req.from, to: req.to, context },
-              config,
-            );
-            translated = out.translations;
-            reported = out.entities;
-          } else {
-            translated = await provider.translate(
-              { texts, from: req.from, to: req.to, context },
-              config,
-            );
-          }
+          const out=await invoke(texts,!!context);translated=out.translations;reported=out.entities;
         } catch (err) {
+          throwIfAborted(req.signal);
+          if (!formatFailure(err)) throw err;
           // A model that can't return a clean JSON array fails the whole batch.
           // Degrade to one request per line, each recovered by the single-line
           // fallback; only rethrow if every line also fails (real config error).
           translated = await Promise.all(
             texts.map(async (t) => {
               try {
-                return (await provider.translate({ texts: [t], from: req.from, to: req.to }, config))[0] ?? '';
-              } catch {
+                return (await invoke([t],false)).translations[0] ?? '';
+              } catch (fallbackError) {
+                throwIfAborted(req.signal);
+                if (!formatFailure(fallbackError)) throw fallbackError;
                 return '';
               }
             }),
@@ -168,9 +230,11 @@ export class TranslationService {
           texts.map(async (t, i) => {
             if (!isUntranslatedEcho(t, translated[i] ?? '', known)) return;
             try {
-              const [redo] = await provider.translate({ texts: [t], from: req.from, to: req.to }, config);
+              const [redo] = (await invoke([t],false)).translations;
               translated[i] = redo && !isUntranslatedEcho(t, redo, known) ? redo : '';
-            } catch {
+            } catch (retryError) {
+              throwIfAborted(req.signal);
+              if (!formatFailure(retryError)) throw retryError;
               translated[i] = '';
             }
           }),
@@ -184,10 +248,14 @@ export class TranslationService {
           }
         }
         for (let i = 0; i < batch.length; i++) {
-          const { index, key } = batch[i]!;
+          const { index, key, text, risk } = batch[i]!;
           const value = translated[i] ?? '';
           results[index] = value;
-          if (cacheEnabled && value) await cacheSet('translation', key, value, ttlMs);
+          // Phase 1: bilingual invariants AFTER entity consistency — observe
+          // only; the returned translation is untouched.
+          if (risk) observeSentence(risk, text, value, known);
+          throwIfAborted(req.signal);
+          if (cacheEnabled && value) await cacheSet('translation', key, value, ttlMs, req.signal);
         }
       }),
     );
@@ -208,59 +276,55 @@ export class TranslationService {
   async translateQuality(
     req: QualityTranslateRequest,
   ): Promise<{ translations: string[]; glossary: Glossary; domain?: string }> {
+    throwIfAborted(req.signal);
     const settings = await getSettings();
+    throwIfAborted(req.signal);
     const selection = req.provider ?? settings.translationProvider;
     const { implId, config } = resolveProvider(selection, settings);
-    if (implId !== 'openai' && implId !== 'custom') {
+    if(req.model)config.model=req.model;
+    if (implId !== 'openai' && implId !== 'custom' && implId !== 'anthropic') {
       throw new TranslationError(
         'provider_error',
-        'AI 精译需要 OpenAI 兼容的大模型端点，请在设置中配置后重试',
+        'AI 精译需要 Claude 或 OpenAI 兼容的大模型端点，请在设置中配置后重试',
       );
     }
     const cacheEnabled = settings.cache.enabled;
     const ttlMs = settings.cache.ttlHours * 3600_000;
 
-    const results = new Array<string>(req.segments.length);
-    const missing: Array<{ index: number; seg: QualitySegment; key: string }> = [];
-    for (let i = 0; i < req.segments.length; i++) {
-      const seg = req.segments[i]!;
-      const key = fnv1a64(`q|${selection}|${req.from}|${req.to}|${seg.isTitle ? 'T' : ''}|${seg.text}`);
-      if (cacheEnabled && !req.refresh) {
-        const hit = await cacheGet<string>('translation', key);
-        if (hit !== undefined) {
-          results[i] = hit;
-          continue;
-        }
-      }
-      missing.push({ index: i, seg, key });
-    }
-
-    let glossary = req.glossary ?? {};
+    const results: string[] = [];
+    const explicit=termsFor(settings,req.domain??'general',req.to);
+    let glossary = {...req.glossary,...Object.fromEntries(Object.entries(explicit).map(([term,translation])=>[term,{translation,domain:req.domain}]))};
     let domain = req.domain;
-    // Context inflates each request, so cap batches; run them in order so the
-    // glossary accumulates and later paragraphs inherit earlier choices.
-    // Segments are sentence-level since 0.6.0 (smaller, more numerous), so the
-    // caps are sized to keep the request count on par with paragraph units.
-    const batches = batchBy(
-      missing,
-      24,
-      4000,
-      (m) => m.seg.text.length + (m.seg.before?.length ?? 0) + (m.seg.after?.length ?? 0),
-    );
-    for (const batch of batches) {
-      const out = await qualityTranslate(
-        implId,
-        { segments: batch.map((m) => m.seg), from: req.from, to: req.to, domain, glossary },
-        config,
-      );
-      glossary = { ...glossary, ...out.glossary };
-      domain = domain ?? out.domain; // lock the domain in after the first inference
-      for (let i = 0; i < batch.length; i++) {
-        const { index, key } = batch[i]!;
-        const value = out.translations[i] ?? '';
-        results[index] = value;
-        if (cacheEnabled && value) await cacheSet('translation', key, value, ttlMs);
+    // Cache whole sequential batches, including learned glossary/domain. A
+    // later batch is keyed only after earlier context has been established.
+    const batches = batchBy(req.segments, 24, 4000,
+      seg => seg.text.length + (seg.before?.length ?? 0) + (seg.after?.length ?? 0));
+    for (const segments of batches) {
+      throwIfAborted(req.signal);
+      const key = fnv1a64(JSON.stringify(stable(['v3q', providerFingerprint(selection, config), req.from, req.to, segments, domain, glossary,req.repair])));
+      let out = cacheEnabled && !req.refresh ? await cacheGet<QualityResult>('translation', key) : undefined;
+      throwIfAborted(req.signal);
+      if (!out) {
+        const glossaryKeys = Object.keys(glossary);
+        const assessments = segments.map(seg => assessTranslationRisk({
+          text:plainInline(seg.text), before:seg.before, after:seg.after, isTitle:seg.isTitle,
+          sourceLanguage:req.from, entities:glossaryKeys.filter(term => seg.text.includes(term)),
+        }));
+        assessments.forEach(risk => riskStats.recordAssessment(risk));
+        const shields=segments.map(seg=>protectTerms(seg.text,termsFor(settings,domain??'general',req.to)));
+        out = await qualityTranslate(implId,
+          {segments:segments.map((seg,i)=>({...seg,text:shields[i]!.text})),from:req.from,to:req.to,domain,glossary,signal:req.signal,repair:req.repair},config);
+        out.translations=out.translations.map((value,i)=>{if(!shields[i]!.valid(value))throw new TranslationError('provider_error','术语占位符校验失败');return shields[i]!.restore(value);});
+        throwIfAborted(req.signal);
+        const entities: EntityMap = {};
+        for (const [term,entry] of Object.entries({...glossary,...out.glossary})) entities[term] = entry.translation;
+        segments.forEach((seg,i) => observeSentence(assessments[i]!,seg.text,out!.translations[i] ?? '',entities));
+        // Empty results stay retryable instead of becoming sticky cache hits.
+        if (cacheEnabled && out.translations.every(value => !!value)) await cacheSet('translation',key,out,ttlMs,req.signal);
       }
+      glossary = {...glossary,...out.glossary,...Object.fromEntries(Object.entries(termsFor(settings,domain??out.domain??'general',req.to)).map(([term,translation])=>[term,{translation,domain:domain??out.domain}]))};
+      domain = domain ?? out.domain;
+      results.push(...out.translations);
     }
     return { translations: results, glossary, domain };
   }

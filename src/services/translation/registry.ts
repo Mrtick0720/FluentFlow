@@ -1,3 +1,4 @@
+import {AnthropicProvider} from './anthropic';
 import type { TranslationProviderId } from '@/types/models';
 import { AzureProvider } from './azure';
 import { DeepLProvider } from './deepl';
@@ -32,6 +33,7 @@ export function createDefaultRegistry(): ProviderRegistry {
     .register(new GoogleProvider())
     .register(new DeepLProvider())
     .register(new OpenAIProvider())
+    .register(new AnthropicProvider())
     .register(new AzureProvider())
     .register(new CustomProvider());
 }

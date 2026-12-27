@@ -1,3 +1,5 @@
+import { dictionaryGloss } from '@/shared/dictionaryEntry';
+import { wordSpeechLanguage } from '@/shared/chinese';
 import { useEffect, useState } from 'react';
 import { Button, Select, TextInput } from '@/components/ui';
 import { sendRequest } from '@/shared/messages';
@@ -17,10 +19,16 @@ const NEXT_STATUS: Record<Vocabulary['reviewStatus'], Vocabulary['reviewStatus']
   mastered: 'new',
 };
 
+let vocabularySpeechGeneration = 0;
 function speak(word: string) {
-  const u = new SpeechSynthesisUtterance(word);
-  u.lang = 'en-US';
-  speechSynthesis.speak(u);
+  const generation = ++vocabularySpeechGeneration;
+  speechSynthesis.cancel();
+  void sendRequest('speech.play', {text:word,lang:wordSpeechLanguage(word)}).catch(() => {
+    if (generation !== vocabularySpeechGeneration) return;
+    const u = new SpeechSynthesisUtterance(word);
+    u.lang = wordSpeechLanguage(word);
+    speechSynthesis.speak(u);
+  });
 }
 
 export function VocabularyView() {
@@ -53,10 +61,10 @@ export function VocabularyView() {
       try {
         const entry = await sendRequest('dictionary.lookup', { word });
         const sense = entry.senses[0];
-        translation = sense?.meaningTranslation ?? sense?.meaning ?? '';
-        ipa = entry.ipa;
+        translation = dictionaryGloss(entry);
+        ipa = entry.pinyin ?? entry.ipa;
         partOfSpeech = sense?.partOfSpeech;
-        example = sense?.example;
+        example = entry.examples?.[0] ?? sense?.example;
         cefr = entry.cefr;
       } catch {
         const res = await sendRequest('translation.translate', {

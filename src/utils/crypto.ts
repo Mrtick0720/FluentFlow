@@ -53,7 +53,7 @@ export async function sealSecret(plain: string): Promise<string> {
 export async function openSecret(sealed: string): Promise<string> {
   if (!sealed || !sealed.startsWith(PREFIX)) return sealed;
   const [ivB64, ctB64] = sealed.slice(PREFIX.length).split(':');
-  if (!ivB64 || !ctB64) return '';
+  if (!ivB64 || !ctB64) throw new Error('API 密钥无法解密，原始数据已保留');
   try {
     const key = await getKey();
     const pt = await crypto.subtle.decrypt(
@@ -63,6 +63,6 @@ export async function openSecret(sealed: string): Promise<string> {
     );
     return new TextDecoder().decode(pt);
   } catch {
-    return '';
+    throw new Error('API 密钥无法解密，原始数据已保留；请从备份恢复或重置密钥');
   }
 }

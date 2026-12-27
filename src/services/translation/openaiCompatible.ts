@@ -1,3 +1,5 @@
+import {INLINE_INSTRUCTION} from './inlineProtocol';
+import { translationFetch } from './http';
 import type { ProviderSettings } from '@/shared/settings';
 import { normalizeOpenAIBaseUrl } from '@/utils/url';
 import { extractEntityCandidates } from './entityExtractor';
@@ -61,7 +63,7 @@ export function buildTranslationSystem(
   context?: TranslationContext,
   candidates?: string[],
 ): string {
-  let system = SYSTEM_PROMPT.replace('{FROM}', fromName).replace('{TO}', toName);
+  let system = SYSTEM_PROMPT.replace('{FROM}', fromName).replaceAll('{TO}', toName) + '\n' + INLINE_INSTRUCTION;
   if (!context) return system;
   if (context.domain && context.domain !== 'general') {
     system += `\nThe text comes from a "${context.domain}" page — use that domain's standard terminology.`;
@@ -100,7 +102,7 @@ export async function openAICompatibleTranslate(
  * model reported (only requested when params.context is present). */
 export async function openAICompatibleTranslateWithEntities(
   providerName: string,
-  { texts, from, to, context }: TranslateParams,
+  { texts, from, to, context, signal }: TranslateParams,
   config: ProviderSettings,
   defaults: { baseUrl: string; model: string },
 ): Promise<EntityAwareTranslation> {
@@ -119,7 +121,7 @@ export async function openAICompatibleTranslateWithEntities(
 
   let res: Response;
   try {
-    res = await fetch(`${baseUrl}/chat/completions`, {
+    res = await translationFetch(`${baseUrl}/chat/completions`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -134,9 +136,7 @@ export async function openAICompatibleTranslateWithEntities(
         temperature: 0.2,
         response_format: { type: 'json_object' },
       }),
-      // Don't let a hung endpoint (flaky proxy) spin forever — abort and retry.
-      signal: AbortSignal.timeout(45_000),
-    });
+    }, { key: `llm:${new URL(baseUrl).origin}`, limit: config.concurrency ?? 2, timeoutMs: 45000, signal: signal });
   } catch (e) {
     throw networkError(providerName, e);
   }

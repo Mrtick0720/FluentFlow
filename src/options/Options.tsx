@@ -1,3 +1,4 @@
+import {ReadingOptions} from './ReadingOptions';
 import { useEffect, useRef, useState } from 'react';
 import { Button, Field, Section, SegmentedControl, Select, Switch, TextInput } from '@/components/ui';
 import { useSettings, useTheme } from '@/hooks/useSettings';
@@ -5,7 +6,7 @@ import { COMMON_LANGUAGES } from '@/shared/constants';
 import { sendRequest } from '@/shared/messages';
 import { REDACTED_KEY, type ProviderSelection, type UserSettings } from '@/shared/settings';
 import { providerLogo } from '@/shared/providerLogos';
-import type { Sentence, TranslationProviderId, Vocabulary } from '@/types/models';
+import type { TranslationProviderId } from '@/types/models';
 import { downloadFile, toCsv } from '@/utils/csv';
 
 /** Common OpenAI-compatible endpoints; picking one fills base URL + model. */
@@ -40,6 +41,8 @@ export function Options() {
   const { settings, update } = useSettings();
   useTheme(settings?.theme);
   const [notice, setNotice] = useState<string | null>(null);
+  const [backupPreview, setBackupPreview] = useState<(import('@/services/storage/backup').BackupSummary & {token:string}) | null>(null);
+  const [importing, setImporting] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   // Deep link: options.html#subtitle scrolls to the subtitle style section.
@@ -75,32 +78,31 @@ export function Options() {
       vocabulary,
       sentences,
       conversations,
-      settings: { ...settings, providers: {}, ai: { kind: settings.ai.kind } }, // never export keys
+      settings: { ...settings, providers: {}, customEndpoints:settings.customEndpoints.map(({apiKey: _key,...endpoint})=>endpoint), ai: { kind: settings.ai.kind } }, // never export keys
     };
     downloadFile(`fluentflow-backup-${Date.now()}.json`, JSON.stringify(backup, null, 2), 'application/json');
     flash('备份已导出（不含 API 密钥）');
   }
 
   async function importBackup(file: File) {
+    setBackupPreview(null);
+    setImporting(true);
     try {
-      const data = JSON.parse(await file.text()) as {
-        vocabulary?: Vocabulary[];
-        sentences?: Sentence[];
-      };
-      let count = 0;
-      if (Array.isArray(data.vocabulary)) {
-        count += (await sendRequest('vocabulary.import', { items: data.vocabulary })).imported;
-      }
-      if (Array.isArray(data.sentences)) {
-        for (const s of data.sentences) {
-          await sendRequest('sentences.add', { ...s, tags: s.tags ?? [] });
-          count++;
-        }
-      }
-      flash(`导入完成：${count} 条记录`);
-    } catch {
-      flash('导入失败：文件格式不正确');
-    }
+      if (file.size > 20*1024*1024) throw new Error('备份超过 20 MB');
+      const preview = await sendRequest('backup.preview', {raw:await file.text()});
+      setBackupPreview(preview);
+    } catch (error) { flash(`导入失败：${error instanceof Error ? error.message : '文件格式不正确'}`); }
+    finally { setImporting(false); }
+  }
+  async function confirmBackup() {
+    if (!backupPreview || importing) return;
+    setImporting(true);
+    try {
+      const result = await sendRequest('backup.import', {token:backupPreview.token});
+      setBackupPreview(null);
+      flash(`导入完成：新增 ${result.added}，更新 ${result.updated}，跳过 ${result.skipped}`);
+    } catch (error) { flash(`导入失败：${error instanceof Error ? error.message : '事务已回滚'}`); }
+    finally { setImporting(false); }
   }
 
   async function exportVocabCsv() {
@@ -150,6 +152,7 @@ export function Options() {
               <option value="google">Google（免费，无需密钥）</option>
               <option value="deepl">DeepL</option>
               <option value="openai">OpenAI</option>
+              <option value="anthropic">Claude（Anthropic）</option>
               <option value="azure">Azure Translator</option>
               {settings.customEndpoints.map((ep) => (
                 <option key={ep.id} value={`custom:${ep.id}`}>
@@ -167,6 +170,7 @@ export function Options() {
               <option value="google">Google（免费，无需密钥）</option>
               <option value="deepl">DeepL</option>
               <option value="openai">OpenAI</option>
+              <option value="anthropic">Claude（Anthropic）</option>
               <option value="azure">Azure Translator</option>
               {settings.customEndpoints.map((ep) => (
                 <option key={ep.id} value={`custom:${ep.id}`}>
@@ -197,6 +201,7 @@ export function Options() {
               <option value="plain">朴素</option>
               <option value="underline">虚线下划线</option>
               <option value="tinted">浅色底纹</option>
+              <option value="blur">学习遮罩（悬停、点击或键盘显示）</option>
             </Select>
           </Field>
           <Field label={`译文字号比例：${settings.fontScale.toFixed(2)}`}>
@@ -222,6 +227,13 @@ export function Options() {
               flash('DeepL 密钥已保存');
             }}
           />
+        </Field>
+        <Field label="Claude / Anthropic API Key" hint="保存后选择 Claude 作为翻译服务或整页翻译服务。不会更改其他引擎配置。">
+          <SecretInput stored={!!settings.providers.anthropic?.apiKey} onSave={value=>{setProvider('anthropic',{apiKey:value});flash('Claude 密钥已保存');}} />
+        </Field>
+        <Field label="Claude 翻译模型" hint="日常推荐 Haiku，精译推荐 Sonnet；也可输入账户支持的模型 ID。">
+          <SavedInput value={settings.providers.anthropic?.model??'claude-sonnet-5-5'} onSave={value=>setProvider('anthropic',{model:value})} />
+          <div className="mt-2 flex gap-2"><Button onClick={()=>setProvider('anthropic',{model:'claude-haiku-5-5'})}>日常用 Haiku 5.5</Button><Button onClick={()=>setProvider('anthropic',{model:'claude-sonnet-5-5'})}>使用 Sonnet 5.5</Button></div>
         </Field>
         <Field label="OpenAI API Key">
           <SecretInput
@@ -255,15 +267,16 @@ export function Options() {
 
       <Section title="AI 助手">
         <div className="grid grid-cols-2 gap-3">
-          <Field label="AI 提供方">
+          <Field label="AI 提供方" hint="默认复用已选中的翻译模型；也可以在这里单独设置讲解模型。">
             <Select
               className="w-full"
               value={settings.ai.kind}
               onChange={(e) => setAI({ kind: e.target.value as UserSettings['ai']['kind'] })}
             >
-              <option value="none">未启用</option>
-              <option value="anthropic">Anthropic (Claude)</option>
+              <option value="none">跟随已选翻译模型（无需重复配置）</option>
+
               <option value="openai">OpenAI</option>
+              <option value="anthropic">Claude（Anthropic）</option>
               <option value="custom">其他模型（OpenAI 兼容端点）</option>
             </Select>
           </Field>
@@ -426,12 +439,28 @@ export function Options() {
         </div>
       </Section>
 
+      <p className="my-3 text-sm text-slate-500">修改接口主机或 AI 服务类型后，已有密钥会自动清除，请重新输入对应密钥。密钥在本机混淆存储；可访问浏览器配置目录的人仍可恢复它。</p>
+      <ReadingOptions settings={settings} onSave={update}/>
+      <Section title="请求并发">
+        <p className="mb-3 text-sm text-slate-500">限制同时进行的请求；服务限流时自动等待，避免重复请求。</p>
+        <div className="grid grid-cols-2 gap-3">
+          {(['google','deepl','azure','llm'] as const).map(key => <Field key={key} label={key === 'llm' ? '大模型端点' : key}>
+            <input type="number" min={1} max={8} value={settings.rateLimits[key]} onChange={e => void update({rateLimits:{...settings.rateLimits,[key]:Number(e.target.value)}})} className="w-full rounded border p-2 bg-transparent" />
+          </Field>)}
+        </div>
+      </Section>
       <Section title="数据备份">
+        <p className="mb-3 text-sm text-slate-500">导入恢复生词、句子和对话，保留较新记录；不覆盖当前设置和 API 密钥。</p>
+        {backupPreview && <div className="mb-3 rounded-lg border p-3" role="status">
+          <p>预计新增 {backupPreview.added}，更新 {backupPreview.updated}，跳过 {backupPreview.skipped}。确认后一次性导入。</p>
+          <Button disabled={importing} onClick={() => void confirmBackup()}>{importing ? '正在导入…' : '确认导入'}</Button>
+          <Button disabled={importing} onClick={() => setBackupPreview(null)}>取消</Button>
+        </div>}
         <div className="flex flex-wrap gap-2">
           <Button variant="primary" onClick={() => void exportBackup()}>
             导出完整备份（JSON）
           </Button>
-          <Button onClick={() => fileRef.current?.click()}>导入备份 / 生词</Button>
+          <Button disabled={importing} onClick={() => fileRef.current?.click()}>导入备份 / 生词</Button>
           <Button onClick={() => void exportVocabCsv()}>导出生词本（CSV）</Button>
         </div>
         <input

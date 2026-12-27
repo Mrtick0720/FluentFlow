@@ -1,7 +1,11 @@
+import type {BlockRules} from '@/shared/readingSettings';
 import { ATTR_TRANSLATED } from '@/shared/constants';
 
 const CANDIDATE_SELECTOR = [
   'p',
+  // Interactive article renderers (e.g. The Economist) use this custom
+  // paragraph element instead of <p>; it may contain inline links/formatting.
+  'body-text',
   'h1',
   'h2',
   'h3',
@@ -35,10 +39,11 @@ const SKIP_CLOSEST = [
   'style',
   'noscript',
   'textarea',
+  'input',
   'select',
   'svg',
   'math',
-  '[contenteditable]',
+  '[contenteditable]:not([contenteditable="false"])',
   '[translate="no"]',
   '.notranslate',
   '[aria-hidden="true"]', // collapsed dropdowns / off-screen menus
@@ -63,12 +68,15 @@ const HEADING_LIKE_SELECTOR = [
  * Collect block-level elements worth translating inside `root`.
  * Leaf-most candidates win (an <li> containing a <p> yields the <p>).
  */
-export function collectTranslatableBlocks(root: ParentNode): HTMLElement[] {
-  const candidates = [...root.querySelectorAll<HTMLElement>(CANDIDATE_SELECTOR)];
+export function ruleMatches(el:HTMLElement,selectors:string[]):boolean { return selectors.some(selector=>{try{return !!el.closest(selector);}catch{return false;}}); }
+export function collectTranslatableBlocks(root: ParentNode,rules?:BlockRules): HTMLElement[] {
+  const included=(rules?.include??[]).flatMap(selector=>{try{return [...root.querySelectorAll<HTMLElement>(selector)];}catch{return [];}});
+  const candidates = [...new Set([...root.querySelectorAll<HTMLElement>(CANDIDATE_SELECTOR),...included])];
   const blocks: HTMLElement[] = [];
   const seen = new Set<HTMLElement>();
   for (const el of candidates) {
-    if (el.closest(SKIP_CLOSEST)) continue;
+    if (el.closest(SKIP_CLOSEST) || el.closest('#lf-host') || /^(HTML|BODY|SCRIPT|STYLE|IFRAME|OBJECT|EMBED)$/.test(el.tagName)) continue;
+    if (rules && ruleMatches(el,[...rules.exclude,...rules.stayOriginal])) continue;
     if (el.querySelector(CANDIDATE_SELECTOR)) continue; // keep leaf-most only
     const text = el.textContent?.trim() ?? '';
     if (text.length < 2 || !/[a-zA-Z]{2,}/.test(text)) continue;
@@ -77,7 +85,7 @@ export function collectTranslatableBlocks(root: ParentNode): HTMLElement[] {
     seen.add(el);
   }
   for (const el of root.querySelectorAll<HTMLElement>(HEADING_LIKE_SELECTOR)) {
-    if (seen.has(el) || !isHeadingLikeBlock(el, seen)) continue;
+    if (seen.has(el) || !isHeadingLikeBlock(el, seen) || (rules && ruleMatches(el,[...rules.exclude,...rules.stayOriginal]))) continue;
     blocks.push(el);
     seen.add(el);
   }

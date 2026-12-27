@@ -2,6 +2,8 @@ import type { AIMessage } from '@/types/models';
 import { expectOk, networkError } from '@/services/translation/provider';
 import { AIError, readSSE, type AIProvider } from './provider';
 
+const DEFAULT_ANTHROPIC_AI_MODEL = 'claude-haiku-5-5';
+
 export interface AnthropicConfig {
   apiKey: string;
   baseUrl?: string;
@@ -30,7 +32,7 @@ export class AnthropicAI implements AIProvider {
           'anthropic-dangerous-direct-browser-access': 'true',
         },
         body: JSON.stringify({
-          model: this.config.model || 'claude-haiku-4-5-20251001',
+          model: this.config.model?.trim() ? this.config.model : DEFAULT_ANTHROPIC_AI_MODEL,
           max_tokens: 2048,
           ...(system ? { system } : {}),
           messages: chat,

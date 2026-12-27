@@ -105,7 +105,7 @@ describe('custom endpoints', () => {
 
     // Re-saving with the redaction sentinel must keep the stored key.
     await updateSettings({
-      customEndpoints: [{ id: 'a', name: 'DeepSeek', baseUrl: 'x', model: 'y', apiKey: REDACTED_KEY }],
+      customEndpoints: [{ id: 'a', name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v2', model: 'y', apiKey: REDACTED_KEY }],
     });
     const full = await getSettings();
     expect(full.customEndpoints[0]!.apiKey).toBe('sk-secret');
@@ -149,4 +149,33 @@ describe('settingsStore', () => {
     expect(full.ai.apiKey).toBe('sk-original');
     expect(full.ai.model).toBe('gpt-4o-mini');
   });
+});
+
+
+describe('endpoint credential isolation', () => {
+ it('clears inherited custom keys on host change with omitted or redacted key', async () => {
+  for (const key of [undefined, REDACTED_KEY]) {
+   await updateSettings({customEndpoints:[{id:'a',name:'A',baseUrl:'https://old.test/v1',apiKey:'original'}]});
+   await updateSettings({customEndpoints:[{id:'a',name:'A',baseUrl:'https://new.test/v1',...(key?{apiKey:key}:{})}]});
+   expect((await getSettings()).customEndpoints[0]!.apiKey).toBeUndefined();
+  }
+ });
+ it('clears inherited AI and built-in endpoint credentials but accepts explicit replacement', async () => {
+  await updateSettings({ai:{kind:'custom',baseUrl:'https://old.test',apiKey:'original'},providers:{openai:{baseUrl:'https://old.test',apiKey:'original'}}});
+  await updateSettings({ai:{kind:'custom',baseUrl:'https://new.test'},providers:{openai:{baseUrl:'https://new.test'}}});
+  const result=await getSettings();expect(result.ai.apiKey).toBeUndefined();expect(result.providers.openai!.apiKey).toBeUndefined();
+  await updateSettings({ai:{kind:'custom',baseUrl:'https://third.test',apiKey:'new'}});expect((await getSettings()).ai.apiKey).toBe('new');
+ });
+ it('invalid encrypted secrets throw without overwriting persisted data',async()=>{
+  await chrome.storage.local.set({'lf-settings':{ai:{kind:'openai',apiKey:'enc:v1:bad:bad'}}});
+  await expect(updateSettings({theme:'dark'})).rejects.toThrow();
+  expect(((await chrome.storage.local.get('lf-settings'))['lf-settings'] as any).ai.apiKey).toBe('enc:v1:bad:bad');
+ });
+});
+
+it('keeps settings UI usable with corrupt ciphertext and permits explicit replacement',async()=>{
+ await chrome.storage.local.set({'lf-settings':{ai:{kind:'openai',apiKey:'enc:v1:bad:bad'}}});
+ expect((await getSettingsRedacted()).ai.apiKey).toBe(REDACTED_KEY);
+ await updateSettings({ai:{kind:'openai',apiKey:'replacement'}});
+ expect((await getSettings()).ai.apiKey).toBe('replacement');
 });

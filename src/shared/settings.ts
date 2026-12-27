@@ -1,6 +1,8 @@
+import type {SiteRule,UserTerm} from './readingSettings';
+import {validateReadingSettings} from './readingSettings';
 import type { DisplayMode, LanguageCode, TranslationProviderId } from '@/types/models';
 
-export const SETTINGS_SCHEMA_VERSION = 1;
+export const SETTINGS_SCHEMA_VERSION = 3;
 
 /**
  * Sentinel returned instead of stored API keys over RPC. Plaintext keys exist
@@ -10,6 +12,8 @@ export const SETTINGS_SCHEMA_VERSION = 1;
 export const REDACTED_KEY = '••••••••';
 
 export interface ProviderSettings {
+  /** Internal resolved per-endpoint concurrency. */
+  concurrency?: number;
   /** Stored obfuscated (AES-GCM with extension-local key); see utils/crypto. */
   apiKey?: string;
   /** Azure region; DeepL plan is inferred from key suffix. */
@@ -48,6 +52,12 @@ export interface SubtitleStyle {
 }
 
 export interface UserSettings {
+  siteRules:SiteRule[];
+  userGlossary:UserTerm[];
+  hoverTranslation:{enabled:boolean;modifier:'Shift'|'Control'|'Alt'};
+  qualityRepair:{enabled:boolean;maxPerPage:number};
+  /** Optional stronger model for repair; inherits Claude model when empty. */
+  repairModel:string;
   schemaVersion: number;
   targetLanguage: LanguageCode;
   sourceLanguage: LanguageCode; // 'auto' to detect
@@ -72,7 +82,8 @@ export interface UserSettings {
   ai: AISettings;
   theme: 'system' | 'light' | 'dark';
   fontScale: number; // multiplier for injected translation text
-  translationStyle: 'plain' | 'underline' | 'tinted';
+  translationStyle: 'plain' | 'underline' | 'tinted' | 'blur';
+  rateLimits: { google: number; deepl: number; azure: number; llm: number };
   subtitleStyle: SubtitleStyle;
   hotkeysEnabled: boolean;
   /** Show the selection toolbar (划词翻译) when text is selected. */
@@ -95,6 +106,7 @@ export interface UserSettings {
 }
 
 export const DEFAULT_SETTINGS: UserSettings = {
+  siteRules:[],userGlossary:[],hoverTranslation:{enabled:false,modifier:'Shift'},qualityRepair:{enabled:true,maxPerPage:5},repairModel:'claude-sonnet-5-5',
   schemaVersion: SETTINGS_SCHEMA_VERSION,
   targetLanguage: 'zh-CN',
   sourceLanguage: 'auto',
@@ -108,6 +120,7 @@ export const DEFAULT_SETTINGS: UserSettings = {
   theme: 'system',
   fontScale: 0.92,
   translationStyle: 'tinted',
+  rateLimits: { google: 4, deepl: 2, azure: 2, llm: 2 },
   subtitleStyle: {
     fontSize: 22,
     background: 0.55,
@@ -149,6 +162,16 @@ export function migrateSettings(stored: unknown): UserSettings {
   ) as unknown as UserSettings;
   merged.schemaVersion = SETTINGS_SCHEMA_VERSION;
   migrateLegacyCustom(merged);
+  if (!merged.rateLimits || typeof merged.rateLimits !== 'object' || Array.isArray(merged.rateLimits)) merged.rateLimits = {...DEFAULT_SETTINGS.rateLimits};
+  for (const key of ['google', 'deepl', 'azure', 'llm'] as const) {
+    const value = merged.rateLimits?.[key];
+    merged.rateLimits[key] = typeof value === 'number' && Number.isFinite(value)
+      ? Math.max(1, Math.min(8, Math.floor(value))) : DEFAULT_SETTINGS.rateLimits[key];
+  }
+  for (const key of ['siteRules','userGlossary','hoverTranslation','qualityRepair'] as const) {
+    try { validateReadingSettings({[key]:merged[key]}); } catch { Object.assign(merged,{[key]:structuredClone(DEFAULT_SETTINGS[key])}); }
+  }
+  if(typeof merged.repairModel!=='string'||merged.repairModel.length>200)merged.repairModel=DEFAULT_SETTINGS.repairModel;
   return merged;
 }
 

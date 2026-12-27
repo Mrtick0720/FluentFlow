@@ -1,7 +1,8 @@
 {
   "manifest_version": 3,
   "name": "FluentFlow — Bilingual Reading & Learning",
-  "version": "0.6.1",
+  "version": "0.7.0",
+  "version_name": "0.7.0-alpha.1",
   "description": "Read any English page bilingually, look up words, learn from video subtitles, and build your vocabulary — private by default.",
   "minimum_chrome_version": "116",
   "icons": {
@@ -24,9 +25,16 @@
   },
   "content_scripts": [
     {
-      "matches": ["http://*/*", "https://*/*"],
-      "js": ["content.js"],
-      "css": ["content.css"],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
       "run_at": "document_idle",
       "all_frames": true
     },
@@ -36,13 +44,22 @@
         "https://m.youtube.com/*",
         "https://www.youtube-nocookie.com/*"
       ],
-      "js": ["pagehook.js"],
+      "js": [
+        "pagehook.js"
+      ],
       "run_at": "document_start",
       "world": "MAIN",
       "all_frames": true
     }
   ],
-  "permissions": ["activeTab", "storage", "unlimitedStorage", "contextMenus", "sidePanel"],
+  "permissions": [
+    "activeTab",
+    "storage",
+    "unlimitedStorage",
+    "contextMenus",
+    "sidePanel",
+    "offscreen"
+  ],
   "host_permissions": [
     "https://translate.googleapis.com/*",
     "https://api-free.deepl.com/*",
@@ -50,31 +67,48 @@
     "https://api.openai.com/*",
     "https://api.cognitive.microsofttranslator.com/*",
     "https://api.anthropic.com/*",
-    "https://api.dictionaryapi.dev/*"
+    "https://api.dictionaryapi.dev/*",
+    "http://127.0.0.1:19189/*"
   ],
-  "optional_host_permissions": ["https://*/*", "http://*/*"],
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
+  ],
   "web_accessible_resources": [
     {
-      "resources": ["icons/*.png"],
-      "matches": ["http://*/*", "https://*/*"]
+      "resources": [
+        "icons/*.png"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
     }
   ],
   "commands": {
     "toggle-translation": {
-      "suggested_key": { "default": "Alt+T" },
+      "suggested_key": {
+        "default": "Alt+T"
+      },
       "description": "沉浸翻译（翻译 / 还原整页）"
     },
     "open-quick-translate": {
-      "suggested_key": { "default": "Alt+D" },
+      "suggested_key": {
+        "default": "Alt+D"
+      },
       "description": "快捷翻译（打开翻译窗口）"
     },
     "toggle-subtitle": {
-      "suggested_key": { "default": "Alt+C" },
+      "suggested_key": {
+        "default": "Alt+C"
+      },
       "description": "双语字幕面板（视频页）"
     },
     "cycle-display-mode": {
-      "suggested_key": { "default": "Alt+M" },
-      "description": "切换显示模式（双语 / 仅译文 / 仅原文）"
+      "suggested_key": {
+        "default": "Alt+M"
+      },
+      "description": "切换显示模式（双语 / 仅译文 / 仅原文 / 左右对照）"
     },
     "translate-selection": {
       "description": "翻译选中文本"

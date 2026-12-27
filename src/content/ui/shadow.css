@@ -721,8 +721,8 @@
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  width: min(96vw, 1400px);
-  height: min(90vh, 900px);
+  width: min(92vw, 760px);
+  height: min(84vh, 500px);
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
   background: #171717;
@@ -737,20 +737,97 @@
 .lf-qt-main {
   position: relative;
   min-height: 0;
-  padding: 14px;
+  padding: 10px;
 }
 
 .lf-qt-cols {
   display: grid;
   grid-template-columns: 1fr 1fr;
+  /* Constrain the single row to the container height (min 0) so a tall column
+     can't stretch the track to its content height. */
+  grid-template-rows: minmax(0, 1fr);
   height: 100%;
+  min-height: 0;
 }
 
 .lf-qt-col {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
-  padding: 22px 38px 24px;
+  /* Grid items default to min-height:auto (min-content); without this the
+     column grows to fit its text and the inner body never overflows/scrolls. */
+  min-height: 0;
+  padding: 14px 24px 16px;
+}
+
+.lf-qt-corner-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+  padding: 0;
+  color: #8a8a8a;
+  font-size: 22px;
+  line-height: 1;
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+  box-shadow: none;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+}
+
+.lf-qt-corner-action svg {
+  width: 24px;
+  height: 24px;
+}
+
+.lf-qt-corner-action:hover:not(:disabled) {
+  color: #e8e8e8;
+  background: rgba(255, 255, 255, 0.06);
+  transform: scale(1.08);
+}
+
+.lf-qt-corner-action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* Larger, borderless X that replaces the footer 关闭 button — the primary
+   close action, sized a step above the panel corner icons. */
+.lf-qt-close-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 52px;
+  height: 52px;
+  padding: 0;
+  color: #9a9a9a;
+  background: transparent;
+  border: 0;
+  border-radius: 12px;
+  box-shadow: none;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, transform 0.15s ease;
+}
+
+.lf-qt-close-icon svg {
+  width: 30px;
+  height: 30px;
+}
+
+.lf-qt-close-icon:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
+  transform: scale(1.06);
 }
 
 .lf-qt-col-in {
@@ -768,18 +845,27 @@
   border: 0;
   background: transparent;
   color: #bcbcbc;
-  font-size: 21px;
-  margin: 0 auto 42px;
+  font-size: 15px;
+  margin: 0 auto 22px;
   text-align: center;
   cursor: pointer;
 }
 
-.lf-qt-input,
-.lf-qt-output {
+/* Scrollable content region: takes remaining panel height and scrolls;
+   the action row below stays fixed. */
+.lf-qt-body {
   flex: 1;
   min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.lf-qt-input,
+.lf-qt-output {
+  min-height: 0;
   max-height: none;
-  font-size: clamp(22px, 2.15vw, 31px);
+  font-size: clamp(15px, 1.35vw, 19px);
   line-height: 1.5;
   color: #d6d6d6;
 }
@@ -792,16 +878,96 @@
   color: #8a8a8a;
 }
 
-.lf-qt-incount {
+/* Fixed bottom action row: count + clear (left) / copy (right). */
+.lf-qt-actionrow {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 8px;
+  gap: 8px;
+  margin-top: 10px;
+  min-height: 42px;
+}
+
+.lf-qt-count {
   color: #8a8a8a;
   font-size: 13px;
 }
 
+.lf-qt-corner-spacer {
+  flex: 0 0 auto;
+  width: 42px;
+  height: 42px;
+}
+
+/* 读音 row: 英 / 美 chips (IPA + speaker) between the input and the action row. */
+.lf-qt-pron {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.lf-qt-pron-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-height: 34px;
+  padding: 0 12px;
+  color: #bdbdbd;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid #3a3a3a;
+  border-radius: 999px;
+  box-shadow: none;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.lf-qt-pron-chip:hover {
+  color: #f0f0f0;
+  background: rgba(255, 255, 255, 0.1);
+  border-color: #4a4a4a;
+}
+
+.lf-qt-pron-chip:active svg {
+  transform: scale(0.9);
+}
+
+.lf-qt-pron-chip svg {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+}
+
+.lf-qt-pron-accent {
+  color: #8a8a8a;
+  font-size: 13px;
+}
+
+.lf-qt-pron-ipa {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #d6d6d6;
+  font-family: 'Lucida Sans Unicode', 'Arial Unicode MS', 'Segoe UI', system-ui, sans-serif;
+  font-size: 14px;
+}
+
+.lf-qt-pron > .lf-qt-pron-ipa {
+  color: #bdbdbd;
+}
+
 .lf-qt-input {
+  flex: 1;
   border: none;
   outline: none;
   resize: none;
@@ -810,8 +976,8 @@
 }
 
 .lf-qt-output {
+  flex: 0 0 auto;
   white-space: pre-wrap;
-  overflow-y: auto;
 }
 
 .lf-qt-swap {
@@ -822,11 +988,11 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 82px;
-  height: 82px;
+  width: 54px;
+  height: 54px;
   margin: 0;
-  border: 8px solid #171717;
-  border-radius: 30px;
+  border: 6px solid #171717;
+  border-radius: 20px;
   background: #282828;
   color: #aaa;
   cursor: pointer;
@@ -934,3 +1100,26 @@
   font-size: 13px;
   box-shadow: var(--lf-shadow);
 }
+
+@media (max-width: 560px) {
+  .lf-qt-cols { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr) minmax(0,1fr); }
+  .lf-qt-col { padding: 8px 12px; }
+  .lf-qt-col-out { border-left: none; border-top: 1px solid #353535; }
+  .lf-qt-swap { left: auto; right: 16px; top: 50%; width: 34px; height: 34px; border-width: 3px; transform: translateY(-50%) rotate(90deg); }
+  .lf-qt-input, .lf-qt-output { font-size: 15px; }
+  .lf-qt-corner-action { width: 28px; height: 28px; }
+  .lf-qt-pron { margin-top: 6px; gap: 6px; }
+  .lf-qt-pron-chip { min-height: 30px; padding: 0 10px; }
+  .lf-qt-model { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+
+/* Selection stays unobtrusive until the learner asks for an action. */
+.lf-selection-trigger { position: fixed; }
+.lf-selection-icon { width: 34px; height: 34px; padding: 0; border: 1px solid var(--lf-border); border-radius: 9px; background: var(--lf-bg); color: var(--lf-accent); box-shadow: var(--lf-shadow); font-size: 16px; font-weight: 600; cursor: pointer; }
+.lf-selection-icon:hover { background: var(--lf-accent-soft); }
+.lf-selection-menu { flex-direction: column; width: 156px; padding: 5px; gap: 2px; }
+.lf-selection-menu .lf-btn { text-align: left; border-color: transparent; padding: 7px 10px; }
+.lf-selection-menu .lf-btn:hover { background: var(--lf-accent-soft); }
+.lf-word-card { width: 360px; max-width: calc(100vw - 16px); max-height: min(420px, calc(100vh - 16px)); }
+.lf-dictionary-details { margin-top: 8px; }
+.lf-dictionary-details summary { color: var(--lf-accent); cursor: pointer; font-size: 12px; }
